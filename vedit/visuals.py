@@ -43,14 +43,17 @@ Kurallar:
 - Somut bir nesne ya da sahne anlatılıyorsa (stadyum, kupa, kahve) stok fotoğraf için "stock" sorgusu ver.
 - Soyut, genel konuşma, selamlaşma, "takip edin" gibi yerlere görsel koyma.
 - Görseller üst üste binmesin; aynı şeyi tekrar tekrar gösterme (ilk geçtiği yer yeterli).
+- DOĞRULUK KURALI: "label", "rank" ve "wiki" SADECE konuşmacının gerçekten söylediği kişi/konu/kategoriye
+  birebir bağlı olmalı; konuşmada "en çok gol atan" deniyorsa etiketi asla "en çok maça çıkan" gibi kendi
+  hafızandan başka bir kategoriye çevirme. Yalnızca özel isim yazımını düzelt (ör. "Musa Sow" → "Moussa Sow").
 - "anchor": isim o segmentte HANGİ kelimelerle geçiyorsa aynen o kelimeler (görsel o anda belirir).
-- "wiki": varlığın Wikipedia makale başlığı (doğru yazımla; emin değilsen en olası başlık). Kavramlarda boş bırak.
+- "wiki": varlığın tam ve doğru Wikipedia makale başlığı (ör. sadece "Volkan" değil "Volkan Demirel"). Kavramlarda boş bırak.
 - "stock": İngilizce, 1-3 kelimelik stok fotoğraf sorgusu (kişiler için de genel bir yedek yaz, ör. "football player").
 - "hold": görselin ekranda kalacağı süre (sn), genelde 2-5.
 
 Yalnızca JSON döndür."""
 
-PROMPT = """Reel: {title}
+PROMPT = """Reel: {title}{meta}
 
 Transkript (#id [başlangıç-bitiş sn] metin):
 {segments}
@@ -64,15 +67,27 @@ Transkript (#id [başlangıç-bitiş sn] metin):
 # ---------------------------------------------------------------------------
 # 1) Anları bulma
 # ---------------------------------------------------------------------------
-def reel_segments(transcript: dict, start: float, end: float) -> list[dict]:
-    return [s for s in transcript["segments"] if s["end"] > start and s["start"] < end]
+def reel_segments(transcript: dict, start: float, end: float, keeps: list[tuple[float, float]] | None = None) -> list[dict]:
+    segs = [s for s in transcript["segments"] if s["end"] > start and s["start"] < end]
+    if not keeps:
+        return segs
+    kept = [s for s in segs if any(a <= (s["start"] + s["end"]) / 2 <= b for a, b in keeps)]
+    return kept or segs
 
 
-def ask_claude(title: str, segs: list[dict]) -> list[dict]:
+def ask_claude(title: str, segs: list[dict], hook: str = "", summary: str = "", context: str = "") -> list[dict]:
     if not segs:
         return []
-    data = call_json(PROMPT.format(title=title or "(başlıksız)", segments="\n".join(fmt_segment(s) for s in segs)),
-                     system=SYSTEM)
+    meta_parts = []
+    if hook:
+        meta_parts.append(f"Kanca: {hook}")
+    if summary:
+        meta_parts.append(f"Özet: {summary}")
+    if context and context.strip():
+        meta_parts.append(f"İçerik notu: {context.strip()[:400]}")
+    meta = ("\n" + "\n".join(meta_parts)) if meta_parts else ""
+    data = call_json(PROMPT.format(title=title or "(başlıksız)", meta=meta,
+                                   segments="\n".join(fmt_segment(s) for s in segs)), system=SYSTEM)
     return list(data.get("visuals") or []) if isinstance(data, dict) else []
 
 
@@ -148,13 +163,26 @@ def _strip_html(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s or "")).strip()
 
 
+def _wiki_match_score(query: str, title: str) -> float:
+    """Wikipedia makale başlığının aranan sorguyla ne kadar örtüştüğü (0..1)."""
+    q, t = fold(query), fold(title)
+    if not q or not t:
+        return 0.0
+    if q == t:
+        return 1.0
+    qt, tt = set(q.split()), set(t.split())
+    tok_ov = len(qt & tt) / max(1, len(qt)) if qt else 0.0
+    seq = SequenceMatcher(None, q, t).ratio()
+    return round(max(seq, tok_ov * 0.9), 3)
+
+
 def search_wikipedia(query: str, lang: str = "tr", limit: int = 3, width: int = 1080) -> list[dict]:
-    """Arama sonucu sayfaların serbest lisanslı ana görselleri (en alakalı önce)."""
+    """Arama sonucu sayfaların serbest lisanslı ana görselleri (başlık eşleşmesi doğrulanmış, en alakalı önce)."""
     if not query.strip():
         return []
     params = {"action": "query", "format": "json", "formatversion": "2", "generator": "search",
               "gsrsearch": query, "gsrlimit": str(limit), "gsrnamespace": "0",
-              "prop": "pageimages|info|pageprops", "piprop": "thumbnail|name", "pithumbsize": str(width),
+              "prop": "pageimages|info|pageprops|description", "piprop": "thumbnail|name", "pithumbsize": str(width),
               "pilicense": "free", "inprop": "url", "ppprop": "disambiguation"}
     data = _get_json(f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode(params))
     pages = sorted(data.get("query", {}).get("pages", []), key=lambda p: p.get("index", 99))
@@ -162,9 +190,15 @@ def search_wikipedia(query: str, lang: str = "tr", limit: int = 3, width: int = 
     for p in pages:
         if "disambiguation" in (p.get("pageprops") or {}) or not p.get("thumbnail"):
             continue
-        cands.append({"source": "wikipedia", "url": p["thumbnail"]["source"], "title": p.get("title", ""),
+        title = p.get("title", "")
+        score = _wiki_match_score(query, title)
+        if score < 0.30 and len(fold(query).split()) >= 2:
+            continue   # bambaşka bir makalenin görselini yanlışlıkla eşleme
+        cands.append({"source": "wikipedia", "url": p["thumbnail"]["source"], "title": title,
+                      "description": p.get("description", ""), "match_score": score,
                       "page": p.get("fullurl", ""), "file": p.get("pageimage", ""),
-                      "credit": f"Wikipedia · {p.get('title', '')}"})
+                      "credit": f"Wikipedia · {title}"})
+    cands.sort(key=lambda c: (-int(c["match_score"] >= 0.55), -c["match_score"]))
     _add_commons_credits(cands)
     return cands
 
@@ -295,11 +329,16 @@ def choose(v: dict, index: int, image_dir: Path) -> dict:
 
 
 def fill(v: dict, image_dir: Path, source: str = "auto", prefer_wiki: bool = False) -> list[str]:
-    """Adayları arar ve ilkini indirir. Hata mesajlarını döner (görsel bulunamazsa da hata sayılmaz)."""
+    """Adayları arar ve ilkini indirir. Hata mesajlarını döner (görsel bulunamazsa da hata sayılmaz).
+    Belirli kişi/takım/marka (ENTITY_KINDS) için Wikipedia sonucu yoksa rastgele Pexels fotoğrafı otomatik
+    seçilmez; aday listesinde bırakılır ve kullanıcıya bildirilir."""
     v["candidates"], errors = find_candidates(v, source, prefer_wiki)
     v["candidates"] = v["candidates"][:8]
     v.update(choice=-1, file="", credit="", page="", source="")
     if v["candidates"]:
+        if source == "auto" and v.get("kind") in ENTITY_KINDS and v["candidates"][0].get("source") == "pexels":
+            errors.append(f"{v.get('label') or 'Görsel'}: Wikipedia'da bulunamadı (rastgele stok fotoğraf otomatik seçilmedi)")
+            return errors
         try:
             choose(v, 0, image_dir)
         except ValueError as e:
@@ -387,13 +426,31 @@ def overlay_plan(visuals: list[dict], keeps: list[tuple[float, float]], width: i
         items.append({"path": str(path), "start": round(a, 3), "end": round(min(b, total), 3), "position": position,
                       "label": v.get("label", "") if v.get("show_label", True) else "", "rank": v.get("rank"),
                       "box": (geo["x"], geo["y"], geo["w"], geo["h"]), "geo": geo})
-    return items
+    # Kesim sonrası kaydırılan (remap_forward) görsellerin üst üste binmesini önle
+    items.sort(key=lambda it: it["start"])
+    clean: list[dict] = []
+    for it in items:
+        if clean and it["start"] < clean[-1]["end"]:
+            if it["start"] - 0.05 - clean[-1]["start"] >= 0.5:
+                clean[-1]["end"] = round(it["start"] - 0.05, 3)
+            else:
+                it["start"] = round(clean[-1]["end"] + 0.05, 3)
+        if it["end"] - it["start"] >= 0.5:
+            clean.append(it)
+    return clean
 
 
-def find_for_reel(transcript: dict, reel: dict, image_dir: Path, progress=None) -> tuple[list[dict], list[str]]:
-    """Bir reel için anları Claude'a sorar ve görselleri indirir. Elle yüklenmiş görseller korunur."""
-    segs = reel_segments(transcript, reel["start"], reel["end"])
-    moments = ask_claude(reel.get("title", ""), segs)
+def find_for_reel(transcript: dict, reel: dict, image_dir: Path, progress=None,
+                  cuts=None, context: str = "") -> tuple[list[dict], list[str]]:
+    """Bir reel için anları Claude'a sorar ve görselleri indirir. Elle yüklenmiş görseller korunur.
+    cuts verilirse yalnızca kesimden sonra kalan transkript gönderilir (kesilmiş denemeler görsel üretmez)."""
+    keeps = None
+    if cuts is not None:
+        from . import tighten
+        keeps = tighten.reel_keeps(reel, cuts)
+    segs = reel_segments(transcript, reel["start"], reel["end"], keeps=keeps)
+    moments = ask_claude(reel.get("title", ""), segs, hook=reel.get("hook", ""),
+                         summary=reel.get("summary", ""), context=context)
     visuals = place(moments, segs, reel["start"], reel["end"])
     errors: list[str] = []
     for n, v in enumerate(visuals):

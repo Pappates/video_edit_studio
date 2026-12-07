@@ -10,10 +10,13 @@ Kesimler reel'in `tighten` listesinde Cut sözlükleri olarak saklanır; arayüz
 """
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+
 from .claude_client import ClaudeError, call_json, image_block, text_block
 from .claude_review import fmt_segment
 from .config import settings
 from .detector import Cut, keep_ranges
+from .textnorm import fold
 
 # silence_keep: kesilen sessizlikten geriye bırakılan süre (kelimenin sonu ve nefes payı). Whisper kelime
 # bitişlerini erken verir; çok kısa bırakmak cümle sonlarını "kesilmiş" duyurur.
@@ -28,12 +31,13 @@ LEVELS: dict[str, dict] = {
                    "rule": "Sadece hikâyeyi anlatmak için GEREKLİ olan kalsın: kanca, her adımın en kısa hali, "
                            "doruk/sonuç anı ve en iyi tepki. İzleyici anlamaya devam ettiği sürece cesurca kes."},
 }
-MIN_KEEP_SEC = 0.3     # bundan kısa kalan parça "kırpık hece" gibi duyulur → atılır
+MIN_KEEP_SEC = 0.18    # bundan kısa kalan parça "kırpık hece" gibi duyulur → atılır ("Evet!" gibi tek kelimeler korunur)
 MIN_CUT_SEC = 0.15     # bundan kısa kesim fark edilmez ama sesi bozar → yapılmaz
+ENABLE_THRESH = {"light": 0.65, "medium": 0.55, "aggressive": 0.50}
 
-SYSTEM = """Sen kısa video (Instagram Reels / TikTok) editörüsün. Sana TEK bir reel'in transkripti veriliyor;
-reel zaten konu olarak ayrılmış ve tekrar/sessizlik gibi hatalardan temizlenmiş. Görevin onu
-izleyiciyi kaçırmadan OLABİLDİĞİNCE KISALTMAK.
+SYSTEM = """Sen kısa video (Instagram Reels / TikTok / YouTube Shorts) editörüsün. Sana TEK bir reel'in transkripti
+veriliyor; reel konu olarak ayrılmış. Görevin MANTIKSAL BÜTÜNLÜĞÜ VE KONUŞMA AKIŞINI BOZMADAN yalnızca gerçekten
+gereksiz yerleri temizleyip videoyu akıcı hale getirmek.
 
 Kesilecek tipik şeyler:
 - Oyun/çekim lojistiği: kategori, kart, kağıt yazma/değiştirme ("dur şunu yazayım", "hangi kategori olsun",
@@ -42,20 +46,25 @@ Kesilecek tipik şeyler:
 - Konu dışı muhabbet, iç espriler, ekip arası konuşmalar.
 - Aynı şeyin ikinci kez söylenmesi, aynı tahminin tekrarı.
 
-Kesilmeyecekler:
-- Kanca (reel'in ilk cümlesi/sorusu) ve sonuç/doruk anı ile en iyi tepki — reel'in neden izlendiği.
-- Bir sonraki anı anlamak için gereken bağlam (ör. hangi kategoriyle oynandığı TEK cümleyle kalmalı).
+MANTIK BÜTÜNLÜĞÜ — ASLA KESİLMEYECEKLER:
+- Kanca (reel'in ilk cümlesi/sorusu/konusu) ve sonuç/doruk anı ile en iyi tepki — reel'in neden izlendiği.
+- Kurulum → Cevap / İpucu → Tahmin → Sonuç zinciri: bir soruyu, ipucunu, kuralı veya zamir göndergesini
+  ("o", "bunu", "ikincisi", "orası") kesip cevabını bırakma; izleyici bağlamı kaybetmemeli.
+- Liste / tahmin oyunlarında (ör. "ilk 10 oyuncu") açılış konusu, doğru tahminler, önemli yanlış tahmin tepkileri
+  ve açıklanan cevaplar korunmalı.
 - Komik ya da duygusal güçlü anlar.
 - OYUNUN KENDİSİ: ekranda bir oyun/uygulama oynanıyorsa (karelere bak) "sola doğru", "biraz daha",
   "oralar", "şurası", sayı/derece söyleme, ipucu verme, tahmin ve hamleler oyunun parçasıdır — kamera
   ayarı ya da lojistik DEĞİLDİR. Bir konuşmanın lojistik mi oyun mu olduğundan emin değilsen kesme.
+- Bir segmentin yalnızca başındaki/sonundaki birkaç kelime gereksizse (içinde önemli bilgi varsa) TÜM segmenti
+  kesme; ya `start_word`/`end_word` ile sadece o kısmı kes ya da hiç kesme.
 
 Bazı segmentlerin yanında ⟨genel temizlik 'muhabbet' dedi⟩ notu olabilir: bu, tüm videoya yalnızca metinle
 bakan ön temizliğin tahminidir ve oyun içi konuşmayı yanlışlıkla muhabbet sanmış olabilir. Kareye ve reel'in
 konusuna bakarak SEN karar ver: gerçekten çekim dışıysa kes, oyunun/konunun parçasıysa bırak.
 
 Segmentlerde "S1:", "S2:" konuşmacıyı gösterir. Yalnızca segment numaralarıyla cevap ver; ardışık
-segmentleri tek kesimde birleştir. Yalnızca JSON döndür."""
+segmentleri tek kesimde birleştir. Emin olmadığın yerlerde confidence'ı düşük ver (<0.55). Yalnızca JSON döndür."""
 
 PROMPT = """Reel: {title}
 Kanca: {hook}
@@ -68,8 +77,30 @@ Kalan transkript (#id [başlangıç-bitiş sn] metin):
 
 İstenen JSON:
 {{"cuts": [{{"start_id": <int>, "end_id": <int>, "kind": "logistics|waiting|offtopic|redundant|slow",
-            "reason": "<kısa Türkçe gerekçe>", "confidence": <0-1>}}],
+            "reason": "<kısa Türkçe gerekçe>", "confidence": <0-1>,
+            "start_word": "<isteğe bağlı: segmentin ortasından kesilecekse ilk kelime>",
+            "end_word": "<isteğe bağlı: segmentin ortasında bitecekse son kelime>"}}],
   "summary": "<1 cümle: neyi kestin, ne kaldı>"}}{frames_note}"""
+
+VERIFY_SYSTEM = """Sen kısa video kurgu denetçisisin. Bir editörün önerdiği kesimler uygulandıktan sonra REEL'İN
+KALAN METNİ sana veriliyor (kesilen yerler [KESİLDİ #k: ...] olarak işaretli).
+
+Görevin İZLEYİCİ GÖZÜYLE mantık bütünlüğünü kontrol etmek:
+- Kesilen bir yer yüzünden hemen arkasından gelen cümle anlamsız kalıyor mu? (ör. soru kesilip cevabı kalmış,
+  "o / bunu / orası" gibi zamirin neye gönderme yaptığı gitmiş, kurulum veya ipucu kesilmiş)
+- Bir tahmin/liste oyununda konu tanıtımı, doğru tahmin veya sonucun kendisi yanlışlıkla kesilmiş mi?
+- Cümle ortadan kopup tuhaf bir geçiş oluşmuş mu?
+
+Sorunlu kesimleri `revert` listesine ekle (yalnızca gerçekten akışı/mantığı bozanları). Sorun yoksa boş liste dön.
+Yalnızca JSON döndür."""
+
+VERIFY_PROMPT = """Reel: {title} — Seviye: {level_name}{context}
+
+Kesimler uygulandıktan sonraki akış:
+{flow}
+
+İstenen JSON:
+{{"revert": [{{"idx": <kesim numarası int>, "reason": "<neden geri açılmalı>"}}]}}"""
 
 KIND_TR = {"logistics": "lojistik", "waiting": "bekleme", "offtopic": "konu dışı", "redundant": "tekrar",
            "slow": "yavaş kısım", "silence": "sessizlik"}
@@ -143,16 +174,88 @@ def tight_silences(segs: list[dict], start: float, end: float, level: str,
     return cuts
 
 
-def _snap(segs_by_id: dict, ordered: list[dict], s_id: int, e_id: int) -> tuple[float, float]:
-    """Kesimi kelime aralarına oturtur: öncekinin bitişi ile sonrakinin başlangıcının ortası."""
+def _word_edge(seg: dict, phrase: str, want_end: bool = False) -> float | None:
+    """Segment içinde verilen kelime/ifadenin başlangıç veya bitiş zamanı (kısmi segment kesimi için)."""
+    words = seg.get("words") or []
+    target = fold(phrase or "")
+    if not words or not target:
+        return None
+    n = max(1, len(target.split()))
+    best_r, best_i = 0.0, -1
+    for i in range(len(words) - n + 1):
+        chunk = fold(" ".join(w["word"] for w in words[i:i + n]))
+        if not chunk:
+            continue
+        r = SequenceMatcher(None, chunk, target).ratio()
+        if r > best_r:
+            best_r, best_i = r, i
+    if best_r < 0.72 or best_i < 0:
+        return None
+    return words[best_i + n - 1]["end"] if want_end else words[best_i]["start"]
+
+
+def _snap(segs_by_id: dict, ordered: list[dict], s_id: int, e_id: int,
+          start_word: str = "", end_word: str = "") -> tuple[float, float]:
+    """Kesimi kelime aralarına oturtur. start_word/end_word verilirse segmentin yalnızca o kısmını keser."""
     idx = {s["id"]: k for k, s in enumerate(ordered)}
     i, j = idx[s_id], idx[e_id]
     a, b = segs_by_id[s_id]["start"], segs_by_id[e_id]["end"]
-    if i > 0:
+    ws = _word_edge(segs_by_id[s_id], start_word, want_end=False) if start_word else None
+    we = _word_edge(segs_by_id[e_id], end_word, want_end=True) if end_word else None
+    if ws is not None and (we is None or ws < we):
+        a = ws
+    elif i > 0:
         a = max(ordered[i - 1]["end"], a - 0.06)
-    if j + 1 < len(ordered):
+    if we is not None and we > a:
+        b = we
+    elif j + 1 < len(ordered):
         b = min(ordered[j + 1]["start"], b + 0.06)
     return round(a, 3), round(b, 3)
+
+
+def verify_coherence(remaining: list[dict], cuts: list[Cut], reel: dict, context: str = "",
+                     level: str = "medium") -> list[Cut]:
+    """Kesimlerden sonra kalan metni izleyici gözüyle kontrol eder; mantığı bozan kesimleri devre dışı bırakır."""
+    active = [(i, c) for i, c in enumerate(cuts) if c.enabled and c.seg_ids]
+    if not active:
+        return cuts
+    by_seg: dict[int, int] = {}
+    for i, c in active:
+        for sid in c.seg_ids:
+            by_seg[sid] = i
+    flow_lines: list[str] = []
+    shown_cut: set[int] = set()
+    for s in remaining:
+        ci = by_seg.get(s["id"])
+        if ci is not None:
+            if ci not in shown_cut:
+                shown_cut.add(ci)
+                c = cuts[ci]
+                span = f"#{c.seg_ids[0]}" if len(c.seg_ids) == 1 else f"#{c.seg_ids[0]}-#{c.seg_ids[-1]}"
+                flow_lines.append(f"[KESİLDİ #{ci} ({KIND_TR.get(c.kind, c.kind)}, {span}): \"{c.text[:160]}\"]")
+        else:
+            flow_lines.append(fmt_segment(s))
+    ctx = f"\nİçerik notu: {context.strip()[:400]}" if context and context.strip() else ""
+    lv_name = LEVELS.get(level, LEVELS["medium"])["name"]
+    try:
+        data = call_json([text_block(VERIFY_PROMPT.format(title=reel.get("title") or "(başlıksız)",
+                                                          level_name=lv_name, context=ctx,
+                                                          flow="\n".join(flow_lines)))], system=VERIFY_SYSTEM)
+    except ClaudeError:
+        return cuts
+    reverts = data.get("revert") if isinstance(data, dict) else None
+    if not isinstance(reverts, list):
+        return cuts
+    for rev in reverts:
+        if not isinstance(rev, dict):
+            continue
+        idx = rev.get("idx")
+        if isinstance(idx, int) and 0 <= idx < len(cuts) and cuts[idx].enabled:
+            why = str(rev.get("reason") or "mantık bütünlüğü").strip()[:160]
+            cuts[idx].enabled = False
+            cuts[idx].confidence = min(cuts[idx].confidence, 0.4)
+            cuts[idx].reason = f"⚠ Mantık kontrolü geri açtı ({why}) | {cuts[idx].reason}"[:240]
+    return cuts
 
 
 def claude_cuts(segs: list[dict], reel: dict, level: str, target_sec: float | None,
@@ -190,13 +293,17 @@ def claude_cuts(segs: list[dict], reel: dict, level: str, target_sec: float | No
     by_id = {s["id"]: s for s in remaining}
     first_id = remaining[0]["id"]
     out: list[Cut] = []
+    thresh = ENABLE_THRESH.get(level, 0.55)
     for c in data.get("cuts", []) if isinstance(data, dict) else []:
         s_id, e_id = c.get("start_id"), c.get("end_id")
         if s_id not in by_id or e_id not in by_id or s_id > e_id:
             continue
         if s_id == first_id and e_id == remaining[-1]["id"]:
             continue   # reel'in tamamını kesmek geçersiz bir karar
-        a, b = _snap(by_id, remaining, s_id, e_id)
+        a, b = _snap(by_id, remaining, s_id, e_id,
+                     str(c.get("start_word") or ""), str(c.get("end_word") or ""))
+        if b - a < MIN_CUT_SEC:
+            continue
         kind = c.get("kind") if c.get("kind") in KIND_TR else "slow"
         try:
             conf = float(c.get("confidence", 0.75))
@@ -204,15 +311,19 @@ def claude_cuts(segs: list[dict], reel: dict, level: str, target_sec: float | No
             conf = 0.75
         text = " ".join(by_id[k]["text"] for k in sorted(by_id) if s_id <= k <= e_id)
         out.append(Cut(a, b, kind, str(c.get("reason") or KIND_TR[kind])[:200], text[:400], conf,
-                       enabled=conf >= 0.5, source="tighten",
+                       enabled=conf >= thresh, source="tighten",
                        seg_ids=[k for k in sorted(by_id) if s_id <= k <= e_id]))
+    if out:
+        out = verify_coherence(remaining, out, reel, context, level)
     return out, str(data.get("summary", "") if isinstance(data, dict) else "")[:300]
 
 
-# Genel temizliğin (tüm ham videoya, yalnızca metinle bakan Claude) bu türdeki kesimleri, kısaltılmış bir
-# reel'de doğrudan uygulanmaz: reel bağlamını ve kareleri gören kısaltma adımı karar verir. Oyun reel'lerinde
-# genel temizlik oyun içi konuşmayı ("sola doğru", "hazır mısın", "bakmayacağım") muhabbet sanabiliyordu.
-DEFER_KINDS = {"chatter"}
+# Genel temizliğin (tüm ham videoya, yalnızca metinle bakan Claude ve sabit 0.35 sn sessizlik kesimi)
+# bu türdeki kesimleri, kısaltılmış bir reel'de doğrudan uygulanmaz:
+# - chatter: reel bağlamını ve kareleri gören kısaltma adımı karar verir.
+# - silence: tight_silences seçilen seviyeye göre (Hafif 0.5 sn / Orta 0.35 sn / Agresif 0.25 sn) keser;
+#   genel sessizlik kesiminin Hafif modun nefes payını ezmesi önlenir.
+DEFER_KINDS = {"chatter", "silence"}
 
 
 def reel_base_cuts(reel: dict, base_cuts: list[Cut], tightened: bool | None = None) -> list[Cut]:
@@ -234,7 +345,8 @@ def tighten_reel(transcript: dict, reel: dict, base_cuts: list[Cut], level: str 
     segs = transcript["segments"]
     start, end = reel["start"], reel["end"]
     base = reel_base_cuts(reel, base_cuts, tightened=True)
-    flagged = [c for c in base_cuts if c.kind in DEFER_KINDS and c.enabled and c.end > start and c.start < end] \
+    # Yalnızca 'chatter' kesimleri Claude'a aday olarak gösterilir; 'silence' zaten tight_silences ile yeniden üretilir
+    flagged = [c for c in base_cuts if c.kind == "chatter" and c.enabled and c.end > start and c.start < end] \
         if reel.get("clean", True) else []
     base_keeps = keep_ranges(base, 0.0, within=(start, end))
     before = sum(b - a for a, b in base_keeps)

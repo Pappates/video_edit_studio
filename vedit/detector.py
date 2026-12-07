@@ -48,6 +48,9 @@ RANGE_END_PHRASES = [
     "kesmeyi bitir", "buradan devam",
 ]
 
+# Oyun/sohbet içinde doğal olarak geçebilen belirsiz komutlar: Claude doğrulamazsa düşük güvenle (kapalı) gelir
+SOFT_COMMAND_PHRASES = {"yanlis oldu", "yanlis soyledim", "dur dur dur", "bunu at"}
+
 COMMAND_MATCH_THRESHOLD = 0.86
 LOOKBACK_SEC = 30.0          # retake/cut komutunda geriye bakılacak en fazla süre
 MAX_BETWEEN_GAP_SEC = 25.0   # iki deneme arasında kesilebilecek en fazla ara
@@ -202,6 +205,8 @@ def detect_commands(segs: list[dict]) -> list[Cut]:
         if m:
             c_start, c_end = _command_span(seg, m[1], m[2])
             s_idx, s_time, conf = _retake_start(segs, idx, c_start)
+            if m[0] in SOFT_COMMAND_PHRASES:
+                conf = min(conf, 0.55)
             cuts.append(Cut(s_time, c_end, "retake",
                             f"Yeniden çekim komutu: '{m[0]}' — önceki deneme kesildi",
                             _seg_text(segs, s_idx, idx), conf, seg_ids=list(range(s_idx, idx + 1))))
@@ -216,6 +221,8 @@ def detect_commands(segs: list[dict]) -> list[Cut]:
                 s_idx, s_time, conf = prev, segs[prev]["start"], 0.75
             else:
                 s_idx, s_time, conf = idx, c_start, 0.7
+            if m[0] in SOFT_COMMAND_PHRASES:
+                conf = min(conf, 0.55)
             cuts.append(Cut(s_time, c_end, "command",
                             f"Kesim komutu: '{m[0]}' — komut ve önceki cümle kesildi",
                             _seg_text(segs, s_idx, idx), conf, seg_ids=list(range(s_idx, idx + 1))))
@@ -241,6 +248,10 @@ def detect_repeats(segs: list[dict], threshold: float | None = None,
 
     for i, j in itertools.combinations(range(len(segs)), 2):
         if j - i > 8 or segs[j]["start"] - segs[i]["end"] > window_sec:
+            continue
+        # Farklı konuşmacıların birbirini yankılaması/onaylaması ("Alex mi?" / "Alex, evet") tekrar değildir
+        sp_i, sp_j = segs[i].get("speaker"), segs[j].get("speaker")
+        if sp_i and sp_j and sp_i != sp_j:
             continue
         a, b = toks[i], toks[j]
         if len(a) < 2 or not b or i in marked:

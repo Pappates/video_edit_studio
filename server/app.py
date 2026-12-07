@@ -65,7 +65,8 @@ def jobs():
 async def create(file: UploadFile = File(...), mode: str = Form("edit"),
                  claude: bool = Form(True), silence: bool = Form(True), stutter: bool = Form(True),
                  diarize: bool = Form(True), speakers: int = Form(0), yt_extra: str = Form(""),
-                 max_reels: int = Form(0), tighten_level: str = Form("medium"), split: str = Form("auto")):
+                 max_reels: int = Form(0), tighten_level: str = Form("medium"), split: str = Form("auto"),
+                 glossary: str = Form("")):
     if mode not in ("edit", "reels", "youtube"):
         raise HTTPException(400, "mode edit|reels|youtube olmalı")
     suffix = Path(file.filename or "video.mp4").suffix or ".mp4"
@@ -75,6 +76,7 @@ async def create(file: UploadFile = File(...), mode: str = Form("edit"),
                               {"claude": claude, "silence": silence, "stutter": stutter,
                                "diarize": diarize, "speakers": speakers if 1 <= speakers <= 10 else None,
                                "yt_extra": yt_extra[:2000],
+                               "glossary": glossary.strip()[:500],
                                # reels: ilk N reel bulununca dur (0 = videonun hepsi)
                                "max_reels": max_reels if 1 <= max_reels <= 50 else 0,
                                # reels: bölündükten sonra her reel'i kendi içinde kısalt ("" = kapalı)
@@ -105,6 +107,17 @@ def transcript(job_id: str):
         return job.transcript
     except FileNotFoundError:
         raise HTTPException(404, "Transkript henüz hazır değil")
+
+
+@app.post("/api/jobs/{job_id}/transcript/replace")
+def replace_transcript(job_id: str, find: str = Body(..., embed=True), replace: str = Body(..., embed=True)):
+    """Transkriptte yanlış yazılmış özel isim/terimi düzeltir (kelime zamanları korunur)."""
+    _idle_job(job_id)
+    try:
+        _, count = pipeline.replace_transcript_text(job_id, find[:120], replace[:120])
+    except FileNotFoundError:
+        raise HTTPException(404, "Transkript henüz hazır değil")
+    return {"replaced": count}
 
 
 @app.put("/api/jobs/{job_id}/cuts")
@@ -225,7 +238,8 @@ def render_reels(job_id: str, ids: list[str] | None = Body(None, embed=True),
         st = {"captions": style.get("captions") if style.get("captions") in captions.STYLES else None,
               "caption_pos": style.get("caption_pos") if style.get("caption_pos") in captions.POSITIONS else "bottom",
               "visuals": bool(style.get("visuals", True)),
-              "visual_pos": style.get("visual_pos") if style.get("visual_pos") in visuals.POSITIONS else "top"}
+              "visual_pos": style.get("visual_pos") if style.get("visual_pos") in visuals.POSITIONS else "top",
+              "loudnorm": bool(style.get("loudnorm", False)) if "loudnorm" in style else None}
     pipeline.mark_started(job_id, "rendering", "render", "Render başlıyor")
     pipeline.run_in_thread(pipeline.render_reels, job_id, ids,
                            vertical if vertical in ("crop", "blur", *layout.MODES) else None, st)
@@ -325,7 +339,7 @@ def put_manual_reels(job_id: str, reels: list[dict] = Body(..., embed=True)):
     yalnızca reels'i değiştiren bir arka plan işi (kısaltma, görsel, hazırlama, render) sürerken reddedilir."""
     job = _job(job_id)
     if job.data.get("status") == "rendering" or (job.data.get("status") == "running" and
-                                                 job.data.get("stage") in ("tighten", "visuals", "prepare")):
+                                                 job.data.get("stage") in ("tighten", "visuals", "prepare", "board")):
         raise HTTPException(409, "Arka planda reels üzerinde bir işlem sürüyor — bitince tekrar deneyin")
     try:
         return pipeline.save_manual_reels(job_id, reels).public()
@@ -374,6 +388,38 @@ def tighten_reels(job_id: str, ids: list[str] | None = Body(None, embed=True),
     pipeline.mark_started(job_id, "running", "tighten", "Kısaltma başlıyor")
     pipeline.run_in_thread(pipeline.tighten_reels, job_id, ids, level, target)
     return {"ok": True}
+
+
+# --- Reels tahmin panosu (Top-N) ---
+@app.post("/api/jobs/{job_id}/reels/board")
+def generate_boards(job_id: str, ids: list[str] | None = Body(None, embed=True),
+                    context: str | None = Body(None, embed=True)):
+    """Seçili reels için doğrulamalı Top-N tahmin panosu üretir (arka planda)."""
+    job = _idle_job(job_id)
+    if not (job.dir / "transcript.json").exists():
+        raise HTTPException(409, "Transkript henüz hazır değil")
+    if context is not None:
+        job.set(reel_context=context.strip()[:600])
+    pipeline.mark_started(job_id, "running", "board", "Tahmin panosu hazırlanıyor")
+    pipeline.run_in_thread(pipeline.generate_boards, job_id, ids)
+    return {"ok": True}
+
+
+@app.put("/api/jobs/{job_id}/reels/{reel_id}/board")
+def put_reel_board(job_id: str, reel_id: str, data: dict = Body(...)):
+    """Bir reel'in tahmin panosunu doğrular ve kaydeder."""
+    _idle_job(job_id)
+    return _visual_call(pipeline.update_reel_board, job_id, reel_id, data).public()
+
+
+@app.get("/api/jobs/{job_id}/reels/{reel_id}/export/{fmt}")
+def export_reel(job_id: str, reel_id: str, fmt: str):
+    """Tek bir reel için Premiere/DaVinci XML, EDL, SRT veya JSON dışa aktarımı."""
+    _job(job_id)
+    if fmt not in ("edl", "xml", "srt", "json"):
+        raise HTTPException(400, "Format: edl | xml | srt | json")
+    files = _visual_call(pipeline.export_reel, job_id, reel_id)
+    return FileResponse(files[fmt], filename=files[fmt].name)
 
 
 # --- Reels görselleri ---

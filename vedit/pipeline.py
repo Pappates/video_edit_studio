@@ -18,12 +18,12 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import audiomix, captions, diarize, exporters, layout, markers, media, tighten, visuals, youtube
+from . import audiomix, board, captions, diarize, exporters, layout, markers, media, tighten, visuals, youtube
 from .config import settings
 from .detector import Cut, detect_all, keep_ranges
 from .reels import Reel, first_n, mark_retakes, split_reels
 from .reels import _finish as finish_reels
-from .transcribe import resegment, transcribe, transcribe_stream
+from .transcribe import replace_text, resegment, transcribe, transcribe_stream
 
 _locks: dict[str, threading.Lock] = {}
 
@@ -216,11 +216,13 @@ def analyze(job_id: str) -> Job:
 
         manual = job.data["mode"] == "reels" and opts.get("manual")   # reel sınırlarını kullanıcı işaretler
         max_reels = int(opts.get("max_reels") or 0) if job.data["mode"] == "reels" and not manual else 0
+        gloss = str(opts.get("glossary") or "").strip()
         early_reels, early_method = None, ""
         if max_reels and not (job.dir / "transcript.json").exists():
-            tr, early_reels, early_method = _reels_incremental(job, info, max_reels)
+            tr, early_reels, early_method = _reels_incremental(job, info, max_reels, glossary=gloss)
         else:
-            tr = transcribe(job.source, job.dir / "transcript.json", progress=job.progress("transcribe", 0.02, 0.48))
+            kw = {"glossary": gloss} if gloss else {}
+            tr = transcribe(job.source, job.dir / "transcript.json", progress=job.progress("transcribe", 0.02, 0.48), **kw)
         if not tr.get("duration"):
             tr["duration"] = info["duration"]
 
@@ -315,13 +317,14 @@ def _mmss(t: float) -> str:
     return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
 
 
-def _reels_incremental(job: Job, info: dict, max_reels: int, window: float = REEL_WINDOW_SEC):
+def _reels_incremental(job: Job, info: dict, max_reels: int, window: float = REEL_WINDOW_SEC, glossary: str = ""):
     """Uzun videoda yalnızca ilk N reel: video parça parça yazıya dökülür ve her yeni parça reels'e bölünür;
     N tam reel bulununca Whisper durdurulur, videonun geri kalanı hiç işlenmez.
 
     Döner: (transkript — yalnızca taranan kısım, 'partial_until' ile), reels, yöntem
     """
-    language, duration, stream = transcribe_stream(job.source)
+    kw = {"glossary": glossary} if glossary else {}
+    language, duration, stream = transcribe_stream(job.source, **kw)
     duration = duration or info["duration"]
     raw: list[dict] = []
     found: list[Reel] = []
@@ -691,9 +694,10 @@ def prepare_reels(job_id: str, reel_ids: list[str] | None = None, level: str | N
             job.set(status="running", stage="prepare", progress=n / len(targets),
                     message=f"{r['id']}: başlık ve açıklama yazılıyor ({n + 1}/{len(targets)})")
             fields = describe_reel(tr["segments"], r) if (use_claude and settings.has_claude) else {}
+            r_ctx = {**r, **fields}
             if level in tighten.LEVELS:
                 job.set(message=f"{r['id']}: kısaltılıyor ({n + 1}/{len(targets)})")
-                res, cuts = _tighten_one(job, tr, r, cuts, level, None, use_claude)
+                res, cuts = _tighten_one(job, tr, r_ctx, cuts, level, None, use_claude)
                 fields.update(res)
                 job.set(cuts=[c.to_dict() for c in cuts])
             _patch_reel(job, r["id"], lambda reel, f=fields: reel.update(f))
@@ -731,6 +735,11 @@ def reel_layout(job: Job, reel: dict, mode: str, use_claude: bool = True) -> tup
         det = layout.detect_reel(job.source, reel["start"], reel["end"], info["width"], info["height"], use_claude)
         det["span"] = span
         _patch_reel(job, reel["id"], lambda r, d=det: r.__setitem__("layout_regions", d))
+    has_board = bool((reel.get("board") or {}).get("enabled"))
+    if (has_board and reel.get("layout_kind") not in ("talk", "game")) or reel.get("layout_kind") == "board" or mode == "board":
+        user = job.data.get("layout_regions") or {}
+        cams = user.get("cams") if (user.get("source") == "user" and user.get("cams")) else det.get("cams")
+        return "board", {**det, "cams": cams or []}
     kind = reel.get("layout_kind") or ("talk" if mode == "talk" or det.get("kind") == "talk" else "game")
     if kind == "talk":
         return "talk", det
@@ -828,15 +837,17 @@ def tighten_reels(job_id: str, reel_ids: list[str] | None = None, level: str = "
 
 def _find_visuals_for(job: Job, ids: list[str], progress=None) -> tuple[int, list[str]]:
     """Verilen reels için Claude'la görsel anlarını bulur, görselleri indirir, reel'e yazar.
+    Kesimden sonra kalan transkript gönderilir ki kesilmiş denemeler görsel üretmesin.
     Döner: (bulunan görsel sayısı, benzersiz uyarılar)."""
-    tr = job.transcript
+    tr, cuts = job.transcript, job.cuts
     targets = [r.to_dict() for r in job.reels if r.id in ids]
     all_errors: list[str] = []
     total = 0
     for n, r in enumerate(targets):
         job.set(message=f"{r['id']}: Claude görsel anlarını belirliyor ({n + 1}/{len(targets)})")
         sub = (lambda f, m, n=n: progress((n + f) / len(targets), m)) if progress else None
-        found, errors = visuals.find_for_reel(tr, r, job.visuals_dir, progress=sub)
+        tr_kept = {**tr, "segments": board.kept_reel_segments(tr, r, cuts)} if (tr and cuts) else tr
+        found, errors = visuals.find_for_reel(tr_kept, r, job.visuals_dir, progress=sub)
         all_errors += errors
         total += sum(1 for v in found if v.get("file"))
 
@@ -846,6 +857,77 @@ def _find_visuals_for(job: Job, ids: list[str], progress=None) -> tuple[int, lis
         _patch_reel(job, r["id"], put)
     cleanup_visual_files(job)   # önceki aramanın artık kullanılmayan görselleri
     return total, list(dict.fromkeys(all_errors))
+
+
+def generate_boards(job_id: str, reel_ids: list[str] | None = None) -> Job:
+    """Seçili reels için doğrulamalı Top-N tahmin panosu üretir (arka planda)."""
+    job = Job(job_id)
+    prev = resume_status(job)
+    try:
+        if not settings.has_claude:
+            raise ValueError("Tahmin panosu oluşturmak için Claude bağlantısı gerekiyor.")
+        tr, cuts = job.transcript, job.cuts
+        targets = [r.to_dict() for r in job.reels if (r.enabled or (reel_ids and r.id in reel_ids))
+                   and (not reel_ids or r.id in reel_ids)]
+        if not targets:
+            raise ValueError("Pano oluşturulacak reel seçilmedi")
+        ctx = job.data.get("reel_context", "")
+        warn_count = 0
+        for n, r in enumerate(targets):
+            job.set(status="running", stage="board", progress=n / len(targets),
+                    message=f"{r['id']}: tahmin panosu hazırlanıyor ({n + 1}/{len(targets)})")
+            b = board.generate_for_reel(tr, r, cuts=cuts, context=ctx)
+            warn_count += len(b.get("warnings") or [])
+            _patch_reel(job, r["id"], lambda reel, b=b: reel.__setitem__("board", b))
+        msg = f"{len(targets)} reel için tahmin panosu hazır"
+        if warn_count:
+            msg += f" — {warn_count} doğrulama uyarısı var, render öncesi kontrol edin"
+        job.set(status=prev, stage=prev, progress=1.0, message=msg)
+    except Exception as e:  # noqa: BLE001
+        job.set(status=prev, stage=prev, progress=0.0, message=f"Pano hatası: {e}",
+                board_error=traceback.format_exc()[-2000:])
+    return Job(job_id)
+
+
+def update_reel_board(job_id: str, reel_id: str, raw_board: dict) -> Job:
+    """Kullanıcının düzenlediği tahmin panosunu doğrular ve kaydeder."""
+    job = Job(job_id)
+    tr = job.transcript if (job.dir / "transcript.json").exists() else {"segments": []}
+    cuts = job.cuts
+
+    def fn(reel):
+        b = board.normalize_board(raw_board)
+        b["source"] = "user"
+        if b.get("enabled") and tr.get("segments"):
+            segs = board.kept_reel_segments(tr, reel, cuts)
+            b["warnings"] = board.validate_board(b, segs, reel)
+        else:
+            b["warnings"] = []
+        reel["board"] = b
+
+    _patch_reel(job, reel_id, fn)
+    return Job(job_id)
+
+
+def replace_transcript_text(job_id: str, find: str, replace: str) -> tuple[Job, int]:
+    """Transkriptte yanlış yazılmış özel isim/terimi kelime zamanlarını koruyarak düzeltir."""
+    job = Job(job_id)
+    tr, n = replace_text(job.transcript, find, replace)
+    if n:
+        write_json(job.dir / "transcript.json", tr)
+    return job, n
+
+
+def export_reel(job_id: str, reel_id: str) -> dict[str, Path]:
+    """Tek bir reel için Premiere/DaVinci XML, EDL, SRT ve kesim JSON'ı üretir."""
+    job = Job(job_id)
+    reel = next((r for r in job.reels if r.id == reel_id), None)
+    if reel is None:
+        raise KeyError(f"Reel yok: {reel_id}")
+    info = job.data["media"]
+    keeps = tighten.reel_keeps(reel.to_dict(), job.cuts)
+    return exporters.write_all(job.out_dir, f"{_stem(job)}_{reel.id}", keeps, info, job.source, job.transcript,
+                               extra={"reel": reel.to_dict()})
 
 
 def find_visuals(job_id: str, reel_ids: list[str] | None = None) -> Job:
@@ -993,12 +1075,15 @@ def render_reels(job_id: str, reel_ids: list[str] | None = None, vertical: str |
             mp4 = job.out_dir / f"{base}.mp4"
             lay = None
             if vertical in layout.MODES and info.get("has_video"):
-                # Her reel kendi düzenine göre: sohbet reel'i yüzler alt alta, oyun reel'i seçilen mod
+                # Her reel kendi düzenine göre: tahmin panosu varsa yüzler üstte + pano altta,
+                # sohbet reel'i yüzler alt alta, oyun reel'i seçilen mod
                 job.set(message=f"{r.id}: ekran düzeni belirleniyor")
                 rmode, regions = reel_layout(job, r.to_dict(), vertical, use_claude)
                 lay = layout.plan(rmode, info["width"], info["height"], regions)
-                job.set(message=f"{r.id} render ediliyor ({n + 1}/{len(reels)}) — "
-                                f"{'sohbet: yüzler alt alta' if lay['mode'] == 'talk' else 'oyun + yüzler'}")
+                lbl = {"talk": "sohbet: yüzler alt alta", "board": "tahmin panosu: yüzler üstte"}.get(
+                    lay["mode"], "oyun + yüzler")
+                job.set(message=f"{r.id} render ediliyor ({n + 1}/{len(reels)}) — {lbl}")
+            has_board = bool((r.board or {}).get("enabled"))
             reel_skipped: list[str] = []
             items = visuals.overlay_plan(r.visuals, keeps, out_w, out_h, st.get("visual_pos", "top"),
                                          job.visuals_dir, media.probe, skipped=reel_skipped,
@@ -1008,10 +1093,13 @@ def render_reels(job_id: str, reel_ids: list[str] | None = None, vertical: str |
             ass = captions.build_ass(tr, keeps, out_w, out_h, style=st.get("captions"),
                                      position=st.get("caption_pos", "bottom"), visual_items=items,
                                      foreign=captions.foreign_names(r.visuals),
-                                     margin_v=lay["caption_margin"] if lay else None) \
-                if (st.get("captions") or items) else None
+                                     margin_v=lay["caption_margin"] if lay else None,
+                                     board=r.board if has_board else None,
+                                     board_area=lay["game_area"] if lay else None) \
+                if (st.get("captions") or items or has_board) else None
             media.render_keeps(job.source, keeps, mp4, vertical=vertical, workdir=job.dir, audio_src=mix,
                                overlays=items, ass_text=ass, layout_plan=lay,
+                               loudnorm=st.get("loudnorm"),
                                progress=job.progress("render", n / len(reels), 1 / len(reels)))
             srt = job.out_dir / f"{base}.srt"
             srt.write_text(exporters.to_srt(tr, keeps, max_chars=28, max_dur=2.2), encoding="utf-8")

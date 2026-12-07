@@ -58,6 +58,8 @@ class Reel:
     # "game" ekran/oyun + yüzler. Otomatik tespitin sonucu layout_regions'ta saklanır.
     layout_kind: str = ""
     layout_regions: dict = field(default_factory=dict)
+    # Tahmin / Sıralama Panosu (vedit.board): {"enabled": bool, "title": str, "count": int, ...}
+    board: dict = field(default_factory=dict)
 
     @property
     def duration(self) -> float:
@@ -351,7 +353,10 @@ def split_reels(video: str | Path, transcript: dict, info: dict, progress=None,
 
 
 DESCRIBE_SYSTEM = """Sen sosyal medya editörüsün. Sınırlarını ekibin elle belirlediği TEK bir reel'in transkripti
-veriliyor. Reel'e başlık, kanca ve Instagram açıklaması yaz. Sınırları değiştirme. Yalnızca JSON döndür."""
+veriliyor. Reel'e başlık, kanca ve Instagram/Shorts açıklaması yaz. Sınırları değiştirme.
+KRİTİK: Başlık, özet ve açıklama SADECE konuşmacının gerçekten söylediği konuya ve kategoriye birebir bağlı olsun;
+konuşmada geçmeyen istatistik, sıralama türü (ör. "gol atan" yerine "maça çıkan") veya bilgi UYDURMA/DEĞİŞTİRME.
+Yalnızca JSON döndür."""
 
 DESCRIBE_PROMPT = """Transkript (#id [başlangıç-bitiş sn] metin):
 {segments}

@@ -72,7 +72,8 @@ def _esc(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def _header(width: int, height: int, style: dict, position: str, margin_v: int | None = None) -> str:
+def _header(width: int, height: int, style: dict, position: str, margin_v: int | None = None,
+            extra_styles: list[str] | None = None) -> str:
     font = settings.caption_font
     size = max(18, int(height * style["size"]))
     align = 5 if position == "middle" else 2
@@ -93,6 +94,7 @@ def _header(width: int, height: int, style: dict, position: str, margin_v: int |
         f"{max(6, label_size // 3)},0,8,20,20,20,1",
         f"Style: Rank,{font},{rank_size},{ass_color('#FFD400')},&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
         f"{max(4, rank_size // 10)},2,7,20,20,20,1",
+        *(extra_styles or []),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -139,12 +141,23 @@ def visual_text_events(items: list[dict], width: int, height: int) -> list[str]:
 
 def build_ass(transcript: dict | None, keeps: list[tuple[float, float]], width: int, height: int,
               style: str | None = "bold", position: str = "bottom", visual_items: list[dict] | None = None,
-              foreign: set[str] | None = None, margin_v: int | None = None) -> str:
-    """Tam ASS dosyası. style=None ise yalnızca görsel etiketleri yazılır.
+              foreign: set[str] | None = None, margin_v: int | None = None,
+              board: dict | None = None, board_area: tuple[int, int, int, int] | None = None) -> str:
+    """Tam ASS dosyası. style=None ise yalnızca görsel etiketleri ve/veya tahmin panosu yazılır.
     margin_v: alt hizalı altyazının alttan uzaklığı (dikey yerleşim planı verir: yüzlerin üstüne binmesin).
-    foreign: büyük harfte Türkçe kural uygulanmayacak yabancı isimler (foreign_names())."""
+    foreign: büyük harfte Türkçe kural uygulanmayacak yabancı isimler (foreign_names()).
+    board: vedit.board tahmin/sıralama panosu sözlüğü (enabled=True ise çizilir)."""
     st = STYLES.get(style or "bold", STYLES["bold"])
-    lines = [_header(width, height, st, position if position in POSITIONS else "bottom", margin_v)]
+    has_board = bool(board and board.get("enabled"))
+    extra_styles = None
+    if has_board:
+        from . import board as board_mod
+        extra_styles = board_mod.ass_styles(width, height, settings.caption_font)
+        foreign = (set(foreign or set()) | board_mod.foreign_names(board))
+    lines = [_header(width, height, st, position if position in POSITIONS else "bottom", margin_v, extra_styles)]
+    if has_board:
+        from . import board as board_mod
+        lines += board_mod.ass_events(board, keeps, width, height, area=board_area)
     if style and transcript:
         lines += caption_events(aligned_words(transcript, keeps), st, foreign)
     lines += visual_text_events(visual_items or [], width, height)

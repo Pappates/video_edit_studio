@@ -55,7 +55,14 @@ def _load_model():
     return _model_cache[key]
 
 
-def transcribe_stream(media_path: str | Path):
+def _build_prompt(glossary: str = "") -> str:
+    extra = ", ".join(p.strip() for p in (settings.whisper_prompt, glossary) if p and p.strip())
+    if not extra:
+        return INITIAL_PROMPT
+    return f"{INITIAL_PROMPT} Özel isimler ve terimler: {extra[:500]}."
+
+
+def transcribe_stream(media_path: str | Path, glossary: str = ""):
     """(dil, süre, segment üreteci). Whisper segmentleri sırayla, istenildikçe çözer; üreteç erken
     bırakılırsa videonun geri kalanı hiç işlenmez (uzun videoda 'ilk N reel' için)."""
     model = _load_model()
@@ -65,7 +72,7 @@ def transcribe_stream(media_path: str | Path):
         word_timestamps=True,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 400},
-        initial_prompt=INITIAL_PROMPT,
+        initial_prompt=_build_prompt(glossary),
         condition_on_previous_text=False,  # tekrarlarda halüsinasyonu azaltır
         beam_size=5,
     )
@@ -83,12 +90,12 @@ def transcribe_stream(media_path: str | Path):
 
 
 def transcribe(media_path: str | Path, out_json: str | Path | None = None,
-               progress: ProgressFn | None = None) -> dict:
+               progress: ProgressFn | None = None, glossary: str = "") -> dict:
     """Videoyu/sesi yazıya döker. `out_json` varsa ve doluysa önbellekten okur."""
     if out_json and Path(out_json).exists():
         return json.loads(Path(out_json).read_text(encoding="utf-8"))
 
-    language, duration, segs = transcribe_stream(media_path)
+    language, duration, segs = transcribe_stream(media_path, glossary=glossary)
     segments = []
     for i, seg in enumerate(segs):
         segments.append({"id": i, **seg})
@@ -135,3 +142,55 @@ def resegment(transcript: dict, max_gap: float = 0.7, max_len: float = 12.0) -> 
         for i, u in enumerate(units)
     ]
     return {**transcript, "segments": segments}
+
+
+def replace_text(transcript: dict, find: str, replace: str) -> tuple[dict, int]:
+    """Transkriptte yanlış yazılmış özel isim/terimi kelime zamanlarını koruyarak değiştirir
+    (ör. 'Musa Sow' → 'Moussa Sow'). Döner: (güncel transkript, değiştirilen eşleşme sayısı)."""
+    import re
+    from .textnorm import fold
+    find = (find or "").strip()
+    replace = (replace or "").strip()
+    if not find or not replace:
+        return transcript, 0
+    f_toks = fold(find).split()
+    r_toks = replace.split()
+    if not f_toks:
+        return transcript, 0
+    count = 0
+    for seg in transcript.get("segments", []):
+        words = seg.get("words") or []
+        if not words:
+            new_txt, n = re.subn(re.escape(find), replace, seg.get("text", ""), flags=re.IGNORECASE)
+            if n:
+                seg["text"] = new_txt
+                count += n
+            continue
+        i = 0
+        changed = False
+        while i <= len(words) - len(f_toks):
+            chunk = [fold(w["word"]) for w in words[i:i + len(f_toks)]]
+            if chunk == f_toks:
+                span_a, span_b = words[i]["start"], words[i + len(f_toks) - 1]["end"]
+                lead_p = re.match(r"^[^\w]+", words[i]["word"], flags=re.UNICODE)
+                trail_p = re.search(r"[^\w]+$", words[i + len(f_toks) - 1]["word"], flags=re.UNICODE)
+                spk = words[i].get("speaker")
+                step = (span_b - span_a) / max(1, len(r_toks))
+                new_words = []
+                for k, rt in enumerate(r_toks):
+                    w_txt = (lead_p.group(0) if k == 0 and lead_p else "") + rt + (trail_p.group(0) if k == len(r_toks) - 1 and trail_p else "")
+                    w_obj = {"start": round(span_a + k * step, 3), "end": round(span_a + (k + 1) * step, 3),
+                             "word": w_txt, "prob": 1.0}
+                    if spk:
+                        w_obj["speaker"] = spk
+                    new_words.append(w_obj)
+                words[i:i + len(f_toks)] = new_words
+                i += len(new_words)
+                count += 1
+                changed = True
+            else:
+                i += 1
+        if changed:
+            seg["words"] = words
+            seg["text"] = " ".join(w["word"] for w in words).strip()
+    return transcript, count

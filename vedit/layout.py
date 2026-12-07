@@ -29,6 +29,7 @@ MODES = {
     "game_top": "Oyun üstte, yüzler altta",
     "game_full": "Oyun tam boy, yüzler küçük",
     "talk": "Sohbet: yüzler alt alta",
+    "board": "Tahmin panosu: yüzler üstte, pano altta",
 }
 GAME_MODES = ("faces_top", "game_top", "game_full")
 Rect = tuple[int, int, int, int]
@@ -99,13 +100,28 @@ def _talk_plan(fw: int, fh: int, cams: list[Rect]) -> dict:
     return {"mode": "talk", "tiles": tiles, "game_area": game_area, "caption_margin": caption_margin}
 
 
+def _board_plan(fw: int, fh: int, cams: list[Rect]) -> dict:
+    """Tahmin / liste panosu düzeni: kameralar üstte yan yana (~%30-34 yükseklik), altta koyu pano alanı."""
+    cams = cams or [(0, 0, fw, fh)]
+    n = len(cams)
+    tw = W // n
+    th = _even(min(H * 0.34, max(H * (0.24 if n > 1 else 0.28), tw * _cam_aspect(cams))))
+    tiles = []
+    for i, c in enumerate(cams):
+        w_i = W - tw * (n - 1) if i == n - 1 else tw
+        tiles.append({"src": inner_aspect(c, w_i / th, fw, fh), "dst": (i * tw, 0, w_i, th), "border": 0})
+    return {"mode": "board", "tiles": tiles, "game_area": (0, th, W, H - th), "caption_margin": int(H * 0.14)}
+
+
 def plan(mode: str, fw: int, fh: int, regions: dict) -> dict:
     """Kaynak bölgelerinden 9:16 yerleşim planı.
 
     Döner: {"tiles": [{"src": Rect, "dst": Rect, "border": int}, ...]  (ilki oyun — taban katman),
-            "game_area": Rect (görsellerin konacağı alan), "caption_margin": int (alttan, ASS MarginV)}
+            "game_area": Rect (görsellerin/panonun konacağı alan), "caption_margin": int (alttan, ASS MarginV)}
     """
     cams = [clamp_rect(c, fw, fh) for c in (regions.get("cams") or [])][:4]
+    if mode == "board":
+        return _board_plan(fw, fh, cams)
     if mode == "talk":
         return _talk_plan(fw, fh, cams[:3])
     content = clamp_rect(regions.get("content") or (0, 0, fw, fh), fw, fh)

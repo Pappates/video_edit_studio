@@ -30,9 +30,15 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
 
 
 def _setup(tmp_path, monkeypatch, mode="ok"):
-    exe = tmp_path / "claude"
-    exe.write_text(FAKE)
-    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        py = tmp_path / "fake_claude.py"
+        py.write_text(FAKE, encoding="utf-8")
+        exe = tmp_path / "claude.cmd"
+        exe.write_text(f'@echo off\r\n"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
+    else:
+        exe = tmp_path / "claude"
+        exe.write_text(FAKE, encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "log.json"
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setenv("FAKE_MODE", mode)

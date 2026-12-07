@@ -33,15 +33,20 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--render", action="store_true", help="Analizden sonra onaysız render et")
         p.add_argument("--no-claude", action="store_true")
         p.add_argument("--no-silence", action="store_true")
+        p.add_argument("--glossary", default="", help="Whisper için özel isim/terim sözlüğü (virgülle)")
         p.add_argument("--vertical", default="faces_top" if name == "reels" else "none",
-                       choices=(["faces_top", "game_top", "game_full"] if name == "reels" else []) + ["crop", "blur", "none"],
+                       choices=(["faces_top", "game_top", "game_full", "board"] if name == "reels" else []) + ["crop", "blur", "none"],
                        help="faces_top: yüzler üstte, oyun altta · game_top: oyun üstte · game_full: oyun büyük, "
-                            "yüzler küçük · crop: ortadan kırp · blur: bulanık arka plan")
+                            "yüzler küçük · board: tahmin panosu · crop: ortadan kırp · blur: bulanık arka plan")
         if name == "reels":
             p.add_argument("--captions", default="none", choices=["bold", "karaoke", "minimal", "none"],
                            help="Videoya gömülü, kelime kelime vurgulu altyazı")
             p.add_argument("--visuals", action="store_true",
                            help="Konuya göre görselleri bul (Claude + Wikipedia/Pexels) ve videoya ekle")
+            p.add_argument("--board", action="store_true",
+                           help="Top-N tahmin/sıralama panosu oluştur ve videoya ekle")
+            p.add_argument("--loudnorm", action="store_true",
+                           help="Sosyal medya standardı ses normalizasyonu (-14 LUFS)")
             p.add_argument("--visual-pos", default="top", choices=["top", "center", "full"])
             p.add_argument("--tighten", default="medium", choices=["light", "medium", "aggressive", "off"],
                            help="Bölündükten sonra her reel'i kendi içinde kısalt")
@@ -66,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     opts = {"claude": not a.no_claude, "silence": not a.no_silence,
+            "glossary": getattr(a, "glossary", ""),
             "max_reels": max(0, getattr(a, "max_reels", 0)),
             "tighten": "" if getattr(a, "tighten", "off") == "off" else a.tighten}
     job = pipeline.create_job(a.video, a.cmd, options=opts)
@@ -94,10 +100,14 @@ def main(argv: list[str] | None = None) -> int:
                 for v in r.visuals:
                     print(f"    {r.id} {v['start']:8.2f} {('#' + str(v['rank'])) if v.get('rank') else '  '} "
                           f"{v['label']} — {v.get('source') or 'bulunamadı'}")
+        if a.board:
+            pipeline.generate_boards(job.id)
+            _printer(job.id)()
         if a.render:
             pipeline.render_reels(job.id, vertical=None if a.vertical == "none" else a.vertical,
                                   style={"captions": None if a.captions == "none" else a.captions,
-                                         "visuals": a.visuals, "visual_pos": a.visual_pos})
+                                         "visuals": a.visuals, "visual_pos": a.visual_pos,
+                                         "loudnorm": a.loudnorm})
     _printer(job.id)()
     print(f"Çıktılar: {job.out_dir}")
     return 0

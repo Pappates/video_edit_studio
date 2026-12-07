@@ -100,7 +100,30 @@ def extract_audio(src: str | Path, dst: str | Path) -> Path:
     return Path(dst)
 
 
-def _encode_args(vertical: bool = False) -> list[str]:
+@functools.lru_cache(maxsize=1)
+def _nvenc_available() -> bool:
+    """Sistemde çalışan NVIDIA h264_nvenc kodlayıcı var mı (tek karelik hızlı test)."""
+    try:
+        r = subprocess.run(
+            [_bin("ffmpeg"), "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+             "-i", "color=c=black:s=256x256:r=30:d=0.1", "-frames:v", "1",
+             "-c:v", "h264_nvenc", "-f", "null", "-"],
+            capture_output=True, timeout=10,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _use_nvenc() -> bool:
+    enc = settings.video_encoder
+    return enc == "nvenc" or (enc == "auto" and _nvenc_available())
+
+
+def _encode_args(vertical: bool = False, force_cpu: bool = False) -> list[str]:
+    if not force_cpu and _use_nvenc():
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(settings.video_crf),
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
     return ["-c:v", "libx264", "-preset", settings.video_preset, "-crf", str(settings.video_crf),
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
 
@@ -172,7 +195,7 @@ def render_keeps(src: str | Path, keeps: list[tuple[float, float]], dst: str | P
                  progress: ProgressFn | None = None, vertical: str | None = None,
                  workdir: str | Path | None = None, audio_src: str | Path | None = None,
                  overlays: list[dict] | None = None, ass_text: str | None = None,
-                 layout_plan: dict | None = None) -> Path:
+                 layout_plan: dict | None = None, loudnorm: bool | None = None) -> Path:
     """Kalacak aralıkları kare-hassas kesip birleştirir (trim + concat, yeniden kodlama).
 
     audio_src: kaynakla aynı zaman çizelgesinde işlenmiş ses (ör. kişi bazlı ses ayarı); verilirse
@@ -207,6 +230,9 @@ def render_keeps(src: str | Path, keeps: list[tuple[float, float]], dst: str | P
         labels.append((f"[v{i}]" if has_v else "") + (f"[a{i}]" if has_a else ""))
     graph = "".join(lines) + "".join(labels) + \
         f"concat=n={len(keeps)}:v={int(has_v)}:a={int(has_a)}" + ("[outv]" if has_v else "") + ("[outa]" if has_a else "")
+    do_loudnorm = settings.audio_loudnorm if loudnorm is None else bool(loudnorm)
+    if has_a and do_loudnorm:
+        graph = graph.replace("[outa]", "[ca]") + ";[ca]loudnorm=I=-14:TP=-1.5:LRA=11[outa]"
     wd = Path(workdir or Path(dst).parent).resolve()
     overlays = prescale_overlays(overlays, wd) if (has_v and overlays) else []
     temp_images = [Path(it["path"]) for it in overlays if it.get("prescaled")]
@@ -242,9 +268,17 @@ def render_keeps(src: str | Path, keeps: list[tuple[float, float]], dst: str | P
     for it in overlays or []:
         inputs += ["-loop", "1", "-framerate", "30", "-t", f"{it['end'] + 0.5:.3f}", "-i", str(Path(it["path"]).resolve())]
     try:
-        _run_ffmpeg([*inputs, _script_flag(), str(script), *maps, *_encode_args(), str(Path(dst).resolve())],
-                    total=total, progress=progress, label="Render",
-                    log_path=wd / (Path(dst).stem + ".ffmpeg.log"), cwd=wd)
+        try:
+            _run_ffmpeg([*inputs, _script_flag(), str(script), *maps, *_encode_args(), str(Path(dst).resolve())],
+                        total=total, progress=progress, label="Render",
+                        log_path=wd / (Path(dst).stem + ".ffmpeg.log"), cwd=wd)
+        except RuntimeError:
+            if not _use_nvenc():
+                raise
+            # NVENC çalışma anında başarısız olursa otomatik CPU (libx264) yedek yoluna düş
+            _run_ffmpeg([*inputs, _script_flag(), str(script), *maps, *_encode_args(force_cpu=True), str(Path(dst).resolve())],
+                        total=total, progress=progress, label="Render (CPU)",
+                        log_path=wd / (Path(dst).stem + ".ffmpeg.log"), cwd=wd)
     finally:
         if ass_file:
             ass_file.unlink(missing_ok=True)

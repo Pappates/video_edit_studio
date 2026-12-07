@@ -133,6 +133,18 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
 .pwrap video{display:block}
 #visPrev{position:absolute;left:50%;top:6%;transform:translateX(-50%);max-width:46%;max-height:42%;border:4px solid #fff;border-radius:4px;box-shadow:0 6px 24px #000a;pointer-events:none}
 #visPrevLbl{position:absolute;left:50%;transform:translateX(-50%);font:800 13px system-ui;background:#000a;color:#fff;padding:2px 8px;border-radius:4px;pointer-events:none;white-space:nowrap}
+#boardPrev{position:absolute;right:10px;top:10px;width:230px;max-height:85%;overflow:hidden;background:#0e0b1ae8;border:1px solid #ffd40077;border-radius:8px;padding:8px 10px;pointer-events:none;box-shadow:0 6px 24px #000b;font:11px/1.35 system-ui}
+#boardPrev .bpt{color:#ffd400;font-weight:800;font-size:12px;text-align:center;border-bottom:2px solid #ffd40066;padding-bottom:4px;margin-bottom:5px}
+#boardPrev .bpr{display:grid;grid-template-columns:22px 1fr auto;gap:4px;padding:2px 4px;border-radius:4px;margin-top:2px;background:#18142caa}
+#boardPrev .bpr.flash{background:#4a380c;color:#ffd400;font-weight:700}
+#boardPrev .bpr.missed{color:#ffb07a}
+#boardPrev .bpr .bn{color:#ffd400;text-align:right;font-family:var(--mono);font-weight:700}
+#boardPrev .bpr .bv.blank{color:#6a6f87}
+.board{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px}
+.bwarn{background:#ef4b5a22;border:1px solid #ef4b5a88;color:#ffb3ba;border-radius:6px;padding:6px 8px;font-size:12px;margin:6px 0}
+.brow{display:grid;grid-template-columns:38px 1fr 70px auto 68px auto auto;gap:4px;align-items:center;margin-top:4px}
+.brow input{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:2px 5px;font:inherit;font-size:12px;min-width:0}
+.brow .btn{padding:2px 6px;font-size:11px}
 .vis{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px}
 .vis .vhead{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--mute)}
 .vrow{display:grid;grid-template-columns:auto 56px 1fr;gap:4px 8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)}
@@ -186,6 +198,11 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
         <label class="msg">Her açıklamaya eklenecek sabit bilgiler (isteğe bağlı) — linkler, sosyal medya, iletişim. Tarayıcı hatırlar.</label>
         <textarea id="ytExtraUp" rows="3" placeholder="📸 Instagram: @kanalim&#10;💼 İletişim: ornek@mail.com"></textarea>
       </div>
+      <div style="max-width:640px;margin:10px auto 0;text-align:left">
+        <label class="msg">Özel isim / terim sözlüğü (isteğe bağlı — Whisper'ın doğru yazması için, virgülle)</label>
+        <input type="text" id="optGlossary" maxlength="500" placeholder="ör. Fenerbahçe, Moussa Sow, Elvir Bolić, Alex de Souza, Wavelength"
+          style="width:100%;margin-top:3px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit;font-size:12px">
+      </div>
       <div style="margin-top:14px"><input type="file" id="file" accept="video/*,audio/*" class="hidden">
         <button class="btn primary" onclick="file.click()">Dosya seç</button></div>
       <div class="progress hidden" id="upProg"><i style="width:0"></i></div>
@@ -206,7 +223,8 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
     <div class="grid">
       <div class="panel">
         <div class="pwrap"><video id="player" controls preload="metadata"></video>
-          <img id="visPrev" class="hidden" alt=""><span id="visPrevLbl" class="hidden"></span></div>
+          <img id="visPrev" class="hidden" alt=""><span id="visPrevLbl" class="hidden"></span>
+          <div id="boardPrev" class="hidden"></div></div>
         <div class="timeline" id="timeline"><div class="mark hidden" id="markBox"></div><div class="spk-lane" id="spkLane"></div><div class="head" id="head"></div></div>
         <!-- Kurgu şeridi: reel sınırlarını elle işaretleme (Shotcut benzeri) -->
         <div id="mtlBox" class="hidden">
@@ -264,7 +282,13 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
           </div>
           <div class="hint">Ses ayarları önizlemede anında duyulur, videoyu oluştururken uygulanır. Tek bir cümlenin konuşmacısı yanlışsa transkriptte başındaki etikete tıklayın. İki kişi aynı anda konuşuyorsa ayar o anki konuşmacıya göre uygulanır.</div>
         </div>
-        <details style="margin-top:10px"><summary class="msg" style="cursor:pointer">Transkript</summary><div class="tr" id="transcript"></div></details>
+        <details style="margin-top:10px"><summary class="msg" style="cursor:pointer">Transkript (özel isim düzeltme dahil)</summary>
+          <div class="row" style="margin-top:6px;gap:6px">
+            <input type="text" id="trFind" placeholder="Yanlış yazım (ör. Musa Sow)" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 6px;font:inherit;font-size:12px">
+            <input type="text" id="trRep" placeholder="Doğrusu (ör. Moussa Sow)" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 6px;font:inherit;font-size:12px">
+            <button class="btn" id="trRepBtn" style="padding:4px 8px;font-size:12px">Değiştir</button>
+          </div>
+          <div class="tr" id="transcript"></div></details>
       </div>
 
       <div class="col">
@@ -301,6 +325,7 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
         <div class="msg" id="reelMethod"></div>
         <div class="row" style="margin-top:8px">
           <button class="btn" id="findVisuals" title="'İçerik ekle' işaretli reels'de Claude konuşulan kişi/yer/şeyleri bulur; görseller Wikipedia ve Pexels'ten gelir. Render'dan önce bakıp düzeltmek için; basmasan da render başlarken aranır.">🖼 İçerik ekle işaretlilerin görsellerini bul</button>
+          <button class="btn" id="genBoards" title="Seçili reels'ler için 1..N tahmin/sıralama panosu üretir (başlık konuşmayla çapraz doğrulanır)">📋 Seçili reels'lere tahmin panosu oluştur</button>
           <span class="msg" id="visHint"></span>
         </div>
         <div class="row" style="margin-top:8px">
@@ -317,11 +342,13 @@ select{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
           <label>Konum <select id="capPos"><option value="bottom">Alt</option><option value="middle">Orta</option></select></label>
           <label><input type="checkbox" id="visOn" checked> Görselleri ekle</label>
           <label>Görsel yeri <select id="visPos"><option value="top">Üstte kart</option><option value="center">Ortada kart</option><option value="full">Tam ekran</option></select></label>
+          <label title="Sosyal medya standardı ses seviyesi (-14 LUFS)"><input type="checkbox" id="loudnormOn"> Ses seviyesi eşitle (-14 LUFS)</label>
         </div>
         <div class="row" style="margin-top:12px">
           <button class="btn primary" id="renderReels">Seçili reels'leri oluştur</button>
           <select id="reelVertical">
-            <option value="faces_top" selected>9:16 · Oyun reel'leri: yüzler üstte, oyun altta (önerilen) · sohbet: yüzler alt alta</option>
+            <option value="faces_top" selected>9:16 · Otomatik (oyun: yüzler üstte · pano: yüzler üstte · sohbet: alt alta)</option>
+            <option value="board">9:16 · Hepsi: tahmin panosu (yüzler üstte, pano altta)</option>
             <option value="game_top">9:16 · Oyun reel'leri: oyun üstte, yüzler altta · sohbet: yüzler alt alta</option>
             <option value="game_full">9:16 · Oyun reel'leri: oyun tam boy, yüzler küçük · sohbet: yüzler alt alta</option>
             <option value="talk">9:16 · Hepsi: yüzler alt alta</option>
@@ -451,6 +478,7 @@ function upload(f) {
   fd.append('file', f); fd.append('mode', mode);
   fd.append('claude', $('#optClaude').checked); fd.append('silence', $('#optSilence').checked); fd.append('stutter', $('#optStutter').checked);
   fd.append('diarize', $('#optDiarize').checked); fd.append('speakers', $('#optSpeakers').value);
+  fd.append('glossary', $('#optGlossary').value || '');
   if (mode === 'reels') { fd.append('max_reels', $('#optMaxReels').value); fd.append('tighten_level', $('#optTighten').value);
     fd.append('split', $('#optSplit').value); }
   if (mode === 'youtube') { fd.append('yt_extra', $('#ytExtraUp').value); fd.append('claude', true); }
@@ -505,7 +533,7 @@ function renderStatus() {
   $('#jobMsg').textContent = job.message || '';
   $('#jobErr').classList.toggle('hidden', job.status !== 'error');
   $('#jobErr').textContent = job.error || '';
-  $('#renderBtn').disabled = $('#renderReels').disabled = $('#findVisuals').disabled = $('#tightenReels').disabled = busy;
+  $('#renderBtn').disabled = $('#renderReels').disabled = $('#findVisuals').disabled = $('#tightenReels').disabled = $('#genBoards').disabled = busy;
   // Arka plan işi reels'i güncellerken listede düzenleme yapılmasın (sunucu da 409 ile reddeder)
   // Render reels'i başta okur ve geri yazmaz: render sürerken düzenlemeye izin var
   $('#reelList').classList.toggle('locked', busy && job.status !== 'rendering');
@@ -563,7 +591,33 @@ player.addEventListener('timeupdate', () => {
   const seg = transcript?.segments.find(s => t >= s.start && t <= s.end);
   seg && document.querySelector(`.tr span[data-id="${seg.id}"]`)?.classList.add('now');
   showVisualPreview(t);
+  showBoardPreview(t);
 });
+// Reels modunda aktif tahmin panosunu oynatıcının köşesinde canlı önizler
+function showBoardPreview(t) {
+  const box = $('#boardPrev');
+  let b = null;
+  if (mode === 'reels' && job?.reels) {
+    const r = job.reels.find(x => t >= x.start && t < x.end && x.board?.enabled);
+    if (r) b = r.board;
+  }
+  if (!b) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  box.append(el('div', {className:'bpt', textContent: b.title || '(Başlıksız pano)'}));
+  const count = Math.min(20, Math.max(1, +(b.count || 10)));
+  const byRank = Object.fromEntries((b.items || []).map(x => [x.rank, x]));
+  for (let k = 1; k <= count; k++) {
+    const it = byRank[k];
+    const shown = it && it.name && it.reveal != null && t >= it.reveal;
+    const flash = shown && t <= it.reveal + 1.6;
+    const cls = 'bpr' + (flash ? ' flash' : '') + (shown && it.missed ? ' missed' : '');
+    box.append(el('div', {className: cls},
+      el('span', {className:'bn', textContent: k + '.'}),
+      el('span', {className:'bv' + (shown ? '' : ' blank'), textContent: shown ? it.name : '________'}),
+      el('span', {className:'t', textContent: shown && it.stat ? it.stat : ''})));
+  }
+}
 // Reels modunda o anki görseli oynatıcının üstünde gösterir (render etmeden kontrol için)
 function showVisualPreview(t) {
   const img = $('#visPrev'), lbl = $('#visPrevLbl');
@@ -741,6 +795,20 @@ const LS = {get: k => { try { return localStorage.getItem(k) || ''; } catch { re
             set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }};
 $('#ytExtraUp').value = LS.get('ytExtra');
 $('#ytExtraUp').onchange = () => LS.set('ytExtra', $('#ytExtraUp').value);
+$('#optGlossary').value = LS.get('whisperGlossary');
+$('#optGlossary').onchange = () => LS.set('whisperGlossary', $('#optGlossary').value);
+$('#trRepBtn').onclick = async () => {
+  const find = $('#trFind').value.trim(), rep = $('#trRep').value.trim();
+  if (!find || !rep) return alert('Değiştirilecek ve yeni ifadeyi yazın.');
+  try {
+    const res = await api(`/api/jobs/${job.id}/transcript/replace`, {method:'POST',
+      headers:{'content-type':'application/json'}, body: JSON.stringify({find, replace: rep})});
+    if (!res.replaced) return alert(`"${find}" transkriptte bulunamadı.`);
+    transcript = await api(`/api/jobs/${job.id}/transcript`);
+    drawTranscript();
+    $('#jobMsg').textContent = `Transkriptte ${res.replaced} yerde "${find}" → "${rep}" düzeltildi`;
+  } catch (e) { alert(e.message); }
+};
 const ytFmt = t => { t = Math.max(0, Math.floor(t)); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;
   const long = (ytView?.duration || 0) >= 3600; return (long || h) ? `${h}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}` : `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`; };
 const ytParse = v => { const p = String(v).trim().split(':').map(Number); if (p.some(isNaN)) return null; return p.reduce((a, x) => a * 60 + x, 0); };
@@ -916,10 +984,20 @@ function drawReels() {
     const clean = el('input', {type:'checkbox', checked: r.clean}); clean.onchange = () => { r.clean = clean.checked; saveReels(true); };
     // İçerik ekle: işaretli reel'e konuya göre görseller (oyuncu/takım resimleri) eklenir; oyun reel'lerinde kapalı kalır
     const enrich = el('input', {type:'checkbox', checked: !!r.enrich}); enrich.onchange = () => { r.enrich = enrich.checked; saveReels(true); };
-    // Yerleşim: otomatik (reel'in kendi karesine bakılır) / sohbet (yüzler alt alta) / oyun + yüzler
+    // Tahmin panosu (1..N liste): açıkken pano düzenleyici görünür ve render'da üstte yüzler + altta pano dizilir
+    const boardOn = el('input', {type:'checkbox', checked: !!r.board?.enabled});
+    boardOn.onchange = () => {
+      r.board = {...(r.board || {title: r.title || '', count: 10, style: 'cards', items: [], warnings: []}), enabled: boardOn.checked};
+      saveReels(true);
+    };
+    const mkBoard = el('button', {className:'btn', textContent:'📋 Pano oluştur', title:'Claude bu reel için konuşmayla doğrulanmış Top-N tahmin panosu üretir'});
+    mkBoard.style.cssText = 'padding:2px 7px;font-size:12px';
+    mkBoard.onclick = () => runBoards([r.id]);
+    // Yerleşim: otomatik / tahmin panosu / sohbet / oyun + yüzler
     const det = r.layout_regions?.kind;
-    const lk = el('select', {title:'Dikey yerleşim. Otomatik: ekranda oyun varsa oyun + yüzler, yalnızca yüzler varsa yüzler alt alta'},
-      el('option', {value:'', textContent:'Yerleşim: otomatik' + (det ? (det === 'talk' ? ' (sohbet)' : ' (oyun)') : '')}),
+    const lk = el('select', {title:'Dikey yerleşim. Otomatik: pano açıksa yüzler üstte + pano altta, oyun varsa oyun + yüzler, sohbetse yüzler alt alta'},
+      el('option', {value:'', textContent:'Yerleşim: otomatik' + (r.board?.enabled ? ' (pano)' : det ? (det === 'talk' ? ' (sohbet)' : ' (oyun)') : '')}),
+      el('option', {value:'board', textContent:'Tahmin panosu: yüzler üstte'}),
       el('option', {value:'talk', textContent:'Sohbet: yüzler alt alta'}),
       el('option', {value:'game', textContent:'Oyun + yüzler'}));
     lk.value = r.layout_kind || ''; lk.style.cssText = 'font-size:12px;padding:2px 4px';
@@ -935,6 +1013,13 @@ function drawReels() {
     const cap = el('textarea', {rows:3, value: r.caption + (r.hashtags?.length ? '\n' + r.hashtags.join(' ') : ''), placeholder:'Açıklama ve hashtag'});
     cap.onchange = () => { const lines = cap.value.split('\n'); const tags = lines.filter(l => l.trim().startsWith('#')).join(' ');
       r.caption = lines.filter(l => !l.trim().startsWith('#')).join('\n').trim(); r.hashtags = tags.split(/\s+/).filter(Boolean); saveReels(); };
+    const copyCap = el('button', {className:'btn', textContent:'📋 Açıklamayı kopyala', title:'Başlık + açıklama + hashtag kopyalar'});
+    copyCap.style.cssText = 'padding:2px 7px;font-size:11px';
+    copyCap.onclick = () => copyText([r.title, r.caption, (r.hashtags || []).join(' ')].filter(Boolean).join('\n\n'), copyCap);
+    const expXml = el('a', {className:'btn', href:`/api/jobs/${job.id}/reels/${r.id}/export/xml`, textContent:'XML', title:'Premiere / DaVinci XML indir'});
+    expXml.style.cssText = 'padding:2px 7px;font-size:11px;text-decoration:none';
+    const expEdl = el('a', {className:'btn', href:`/api/jobs/${job.id}/reels/${r.id}/export/edl`, textContent:'EDL', title:'EDL indir'});
+    expEdl.style.cssText = 'padding:2px 7px;font-size:11px;text-decoration:none';
     const dot = el('span', {className:'badge', textContent: r.id || 'yeni'}); dot.style.background = `hsl(${(i * 67) % 360} 70% 58%)`;
     const item = el('div', {className:'item reel' + (r.enabled ? '' : ' off')},
       el('div', {className:'top'}, cb, dot, title),
@@ -942,12 +1027,18 @@ function drawReels() {
         el('label', {className:'t'}, clean, ' içini temizle'), play, chk, del),
       el('div', {className:'row', style:'margin-top:6px'},
         el('label', {className:'t', title:'İşaretlersen Claude konuşulan kişi/takım/yerleri bulur, görselleri render\'da eklenir. Görsel aranmamışsa render başlarken aranır.'},
-          enrich, ' 🖼 İçerik ekle'), lk),
+          enrich, ' 🖼 İçerik ekle'),
+        el('label', {className:'t', title:'1..N tahmin/sıralama panosunu ekrana ekler'}, boardOn, ' 📋 Tahmin panosu'),
+        mkBoard, lk),
       r.retake ? el('div', {className:'warn', textContent: '⟲ ' + r.retake + ' — bunu kullanmak istersen kutucuğu işaretle'}) : '',
       r.marker ? el('div', {className:'reason', textContent: '🎬 Çekimde söylenen işaret: "' + r.marker + '" (işaret kesildi)'}) : '',
       r.hook ? el('div', {className:'reason', textContent: '🎣 ' + r.hook}) : '',
       r.notes ? el('div', {className:'reason', textContent: r.notes}) : '',
-      drawTighten(r), cap, r.enrich ? drawVisuals(r) : '');
+      drawTighten(r),
+      r.board?.enabled ? drawBoard(r) : '',
+      cap,
+      el('div', {className:'row', style:'margin-top:4px;gap:6px'}, copyCap, expXml, expEdl),
+      r.enrich ? drawVisuals(r) : '');
     list.append(item);
   });
 }
@@ -956,9 +1047,9 @@ function drawReels() {
 const TIGHT_TR = {light:'Hafif', medium:'Orta', aggressive:'Agresif'};
 const TKIND_TR = {logistics:'lojistik', waiting:'bekleme', offtopic:'konu dışı', redundant:'tekrar', slow:'yavaş kısım', silence:'sessizlik'};
 function reelCuts(r) {
-  // Sunucudaki tighten.reel_base_cuts ile aynı: kısaltılmış reel'de genel temizliğin 'muhabbet' kesimleri
-  // uygulanmaz (kararı kısaltma adımı verir)
-  return (r.clean !== false ? (job.cuts || []).filter(c => c.enabled && !(r.tight_level && c.kind === 'chatter')) : [])
+  // Sunucudaki tighten.reel_base_cuts ile aynı: kısaltılmış reel'de genel temizliğin 'muhabbet' ve 'sessizlik'
+  // kesimleri uygulanmaz (kararı kısaltma adımı verir)
+  return (r.clean !== false ? (job.cuts || []).filter(c => c.enabled && !(r.tight_level && (c.kind === 'chatter' || c.kind === 'silence'))) : [])
     .concat((r.tighten || []).filter(c => c.enabled !== false));
 }
 function keptDuration(r) {
@@ -1018,6 +1109,78 @@ async function runTighten(ids) {
   } catch (e) { alert(e.message); }
 }
 $('#tightenReels').onclick = () => runTighten(job.reels.filter(r => r.enabled).map(r => r.id));
+
+// ---------- reels: Top-N tahmin / sıralama panosu ----------
+let boardSaveTimer = null;
+function saveBoard(r, redraw) {
+  clearTimeout(boardSaveTimer);
+  boardSaveTimer = setTimeout(async () => {
+    try {
+      job = await api(`/api/jobs/${job.id}/reels/${r.id}/board`, {method:'PUT',
+        headers:{'content-type':'application/json'}, body: JSON.stringify(r.board)});
+      if (redraw) drawReels();
+      showBoardPreview(player.currentTime || 0);
+    } catch (e) { $('#jobMsg').textContent = 'Pano kaydedilemedi: ' + e.message; }
+  }, redraw ? 0 : 300);
+}
+async function runBoards(ids) {
+  if (!ids.length) return alert('Önce en az bir reel seçin.');
+  try {
+    await flushReels();
+    await api(`/api/jobs/${job.id}/reels/board`, {method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({ids, context: $('#tightContext').value})});
+    job.status = 'running'; renderStatus(); startPoll();
+  } catch (e) { alert(e.message); }
+}
+$('#genBoards').onclick = () => runBoards(job.reels.filter(r => r.enabled).map(r => r.id));
+
+function drawBoard(r) {
+  const b = r.board = {enabled: true, title: r.title || '', topic_quote: '', count: 10, style: 'cards', items: [], warnings: [], ...(r.board || {})};
+  const box = el('div', {className:'board'});
+  const bTitle = el('input', {type:'text', value: b.title || '', placeholder:'Pano başlığı (ör. FB En Çok Gol Atan 10)',
+    style:'flex:1;background:var(--bg);color:#ffd400;font-weight:700;border:1px solid var(--line);border-radius:4px;padding:3px 6px;font-size:13px'});
+  bTitle.onchange = () => { b.title = bTitle.value; saveBoard(r, true); };
+  const bCount = el('input', {type:'number', min:1, max:20, value: b.count || 10, title:'Satır sayısı (N)',
+    style:'width:48px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:3px 4px;font-size:12px'});
+  bCount.onchange = () => { b.count = Math.min(20, Math.max(1, parseInt(bCount.value) || 10)); saveBoard(r, true); };
+  const bStyle = el('select', {style:'font-size:12px;padding:2px 4px', title:'Pano görünümü'},
+    el('option', {value:'cards', textContent:'Kartlı'}), el('option', {value:'classic', textContent:'Klasik'}));
+  bStyle.value = b.style || 'cards';
+  bStyle.onchange = () => { b.style = bStyle.value; saveBoard(r); };
+  const addBtn = el('button', {className:'btn', textContent:'+ Madde', style:'padding:2px 7px;font-size:12px'});
+  addBtn.onclick = () => {
+    const used = new Set((b.items || []).map(x => x.rank));
+    let rk = 1; while (used.has(rk) && rk <= b.count) rk++;
+    const t = Math.min(Math.max(player.currentTime || r.start, r.start), r.end);
+    b.items.push({rank: Math.min(rk, b.count), name: '', reveal: +t.toFixed(2), stat: '', missed: false});
+    b.items.sort((x, y) => x.rank - y.rank);
+    saveBoard(r, true);
+  };
+  box.append(el('div', {className:'row', style:'gap:6px'}, el('span', {className:'msg', textContent:'📋 Pano:'}), bTitle, bCount, bStyle, addBtn));
+  if (b.topic_quote) box.append(el('div', {className:'msg', style:'margin-top:3px', textContent:'Konuşma alıntısı: "' + b.topic_quote + '"'}));
+  (b.warnings || []).forEach(w => box.append(el('div', {className:'bwarn', textContent:'⚠ ' + w})));
+  (b.items || []).forEach((it, idx) => {
+    const rk = el('input', {type:'number', min:1, max:b.count, value: it.rank, title:'Sıra'});
+    rk.onchange = () => { it.rank = parseInt(rk.value) || 1; b.items.sort((x, y) => x.rank - y.rank); saveBoard(r, true); };
+    const nm = el('input', {type:'text', value: it.name || '', placeholder:'Oyuncu / madde adı'});
+    nm.onchange = () => { it.name = nm.value; saveBoard(r); };
+    const tm = el('input', {type:'text', value: it.reveal != null ? fmt(it.reveal) : '', placeholder:'dk:sn', title:'Ekranda açılma zamanı'});
+    tm.onchange = () => { const v = tm.value.trim(); it.reveal = v ? parse(v) : null; saveBoard(r, true); };
+    const nowBtn = el('button', {className:'btn', textContent:'📍', title:'Açılış zamanını oynatıcının şu anki anı yap'});
+    nowBtn.onclick = () => { it.reveal = +(player.currentTime || r.start).toFixed(2); tm.value = fmt(it.reveal); saveBoard(r, true); };
+    const st = el('input', {type:'text', value: it.stat || '', placeholder:'bilgi', title:'İsteğe bağlı sağdaki bilgi (ör. 171 gol)'});
+    st.onchange = () => { it.stat = st.value; saveBoard(r); };
+    const ms = el('input', {type:'checkbox', checked: !!it.missed, title:'Bilemedi (sonda açıklandı — farklı renk)'});
+    ms.onchange = () => { it.missed = ms.checked; saveBoard(r); };
+    const pl = el('button', {className:'btn', textContent:'▶', title:'Açılış anını dinle'});
+    pl.onclick = () => it.reveal != null && playRange(it.reveal - 0.8, it.reveal + 2.0);
+    const dl = el('button', {className:'btn', textContent:'✕'});
+    dl.onclick = () => { b.items.splice(idx, 1); saveBoard(r, true); };
+    box.append(el('div', {className:'brow'}, rk, nm, tm, el('span', {className:'row', style:'gap:2px'}, nowBtn, pl), st,
+      el('label', {className:'t', title:'Bilemedi'}, ms), dl));
+  });
+  return box;
+}
 
 // ---------- reels: konuya göre görseller ----------
 const SRC_TR = {wikipedia:'Wikipedia', pexels:'Pexels', upload:'Kendi dosyan'};
@@ -1107,7 +1270,7 @@ $('#findVisuals').onclick = async () => {
   } catch (e) { alert(e.message); }
 };
 // Altyazı/görsel tercihlerini hatırla (yalnızca bu tarayıcıda)
-['capStyle','capPos','visOn','visPos'].forEach(id => {
+['capStyle','capPos','visOn','visPos','loudnormOn'].forEach(id => {
   const e = $('#' + id);
   try { const s = localStorage.getItem('vedit.' + id); if (s != null) e.type === 'checkbox' ? (e.checked = s === '1') : (e.value = s); } catch {}
   e.onchange = () => { try { localStorage.setItem('vedit.' + id, e.type === 'checkbox' ? (e.checked ? '1' : '0') : e.value); } catch {} };
@@ -1288,10 +1451,17 @@ document.addEventListener('keydown', e => {
   else if (e.key === '.') { player.pause(); player.currentTime = Math.min(mtlDur(), player.currentTime + 1 / 30); }
 });
 $('#mtlPrepare').onclick = async () => {
-  const ids = mtl.segs.filter(s => s.reel && s.id).map(s => s.id);
-  if (!ids.length) return alert('Önce reel işaretleyin (S ile başı ve sonu).');
+  const marked = mtl.segs.filter(s => s.reel);
+  if (!marked.length) return alert('Önce reel işaretleyin (S ile başı ve sonu).');
   try {
+    // Bekleyen kurgu şeridi kaydı varsa (400 ms debounce) önce diske kaydet ki yeni reel'ler kimlik alsın
     clearTimeout(mtl.saveT);
+    const reels = marked.map(s => ({start: +s.a.toFixed(3), end: +s.b.toFixed(3), id: s.id || ''}));
+    const saved = await api(`/api/jobs/${job.id}/reels/manual`, {method:'PUT', headers:{'content-type':'application/json'}, body: JSON.stringify({reels})});
+    job = {...job, reels: saved.reels};
+    mtl.segs.forEach(s => { if (s.reel) { const r = saved.reels.find(x => Math.abs(x.start - s.a) < 0.01); s.id = r ? r.id : s.id; } });
+    const ids = mtl.segs.filter(s => s.reel && s.id).map(s => s.id);
+    if (!ids.length) return alert('İşaretli reel kaydedilemedi.');
     await api(`/api/jobs/${job.id}/reels/prepare`, {method:'POST', headers:{'content-type':'application/json'},
       body: JSON.stringify({ids, level: $('#mtlLevel').value || null, context: $('#tightContext').value})});
     job.status = 'running'; renderStatus(); startPoll();
@@ -1376,7 +1546,8 @@ $('#laySave').onclick = async () => {
 };
 
 function reelStyle() {
-  return {captions: $('#capStyle').value || null, caption_pos: $('#capPos').value, visuals: $('#visOn').checked, visual_pos: $('#visPos').value};
+  return {captions: $('#capStyle').value || null, caption_pos: $('#capPos').value, visuals: $('#visOn').checked,
+    visual_pos: $('#visPos').value, loudnorm: $('#loudnormOn').checked};
 }
 function saveReels(redraw) {
   clearTimeout(saveTimer);
@@ -1414,7 +1585,8 @@ async function loadHistory() {
   if (!rows.length) tb.append(el('tr', {}, el('td', {textContent:'Henüz iş yok.'})));
   rows.forEach(j => {
     const a = el('a', {textContent: j.original_name}); a.onclick = () => openJob(j.id);
-    tb.append(el('tr', {}, el('td', {}, a), el('td', {textContent: j.mode === 'edit' ? 'Edit' : 'Reels'}),
+    const modeLbl = {edit:'Edit', reels:'Reels', youtube:'YouTube'}[j.mode] || j.mode;
+    tb.append(el('tr', {}, el('td', {}, a), el('td', {textContent: modeLbl}),
       el('td', {textContent: j.status}), el('td', {className:'t', textContent: new Date(j.created_at * 1000).toLocaleString('tr-TR')})));
   });
 }

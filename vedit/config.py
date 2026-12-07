@@ -45,6 +45,7 @@ class Settings:
     whisper_device: str = field(default_factory=lambda: _env("WHISPER_DEVICE", "auto"))  # auto|cuda|cpu
     whisper_compute_type: str = field(default_factory=lambda: _env("WHISPER_COMPUTE_TYPE", "auto"))
     language: str = field(default_factory=lambda: _env("LANGUAGE", "tr"))
+    whisper_prompt: str = field(default_factory=lambda: _env("WHISPER_PROMPT", ""))
 
     # --- Kesim ayarları ---
     pad_before: float = field(default_factory=lambda: float(_env("CUT_PAD_BEFORE", "0.08")))
@@ -68,6 +69,8 @@ class Settings:
     # --- Render ---
     video_crf: int = field(default_factory=lambda: int(_env("VIDEO_CRF", "18")))
     video_preset: str = field(default_factory=lambda: _env("VIDEO_PRESET", "veryfast"))
+    video_encoder: str = field(default_factory=lambda: _env("VIDEO_ENCODER", "cpu").lower())  # cpu|nvenc|auto
+    audio_loudnorm: bool = field(default_factory=lambda: _env("AUDIO_LOUDNORM", "0").lower() in ("1", "true", "yes", "on"))
 
     # --- Reels: altyazı ve görseller ---
     caption_font: str = field(default_factory=lambda: _env("CAPTION_FONT", "Arial"))
