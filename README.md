@@ -72,6 +72,19 @@ Parçaya tıkla: seç ve oraya git · kırmızı çizgiyi sürükle: sınırı k
 açıklaması yazar ve seçilen seviyede kısaltır (sınırlara dokunmaz). Sonrası aynı: görseller, yerleşim, render.
 "Otomatik (Claude)" seçilirse eski davranış (Claude böler); şerit yine görünür, sınırlar elle düzeltilebilir.
 
+**Sınır adayları:** Claude'a giden her olası sınır puanlanır ve gerekçesi yazılır: söylenen işaret, açılış
+("selam arkadaşlar", "bugün size") ve kapanış ("takip etmeyi unutmayın", "görüşmek üzere") kalıpları,
+duraklama, sahne değişimi ve konu değişimi (komşu cümlelerin kelime benzerliğinin düştüğü yer). Claude yoksa
+sezgisel bölme de açılış + kapanış kalıbını kısa duraklamada bile sınır sayar. 14 dakikadan uzun videolar
+~10 dakikalık, üst üste binen pencerelerle bölünür; pencere sonunda yarım kalan reel bir sonraki pencerede
+bütün olarak bulunur.
+
+**Başlangıç kontrolü:** Bölmeden sonra Claude her reel'in başına bir kez daha bakar (başlangıçtan ~45 sn
+öncesi ve ~30 sn sonrası + kareler): "hazır mısın", "kayıtta mı", "3 2 1" gibi hazırlık reel'den çıkar,
+açılış birkaç kez denendiyse son tam deneme alınır, kancayı kesmiş bir başlangıç geri alınır. Başlangıç
+önceki reel'in bitişinden geriye gitmez. Son adımda her reel'in başı ve sonu kelime arasına oturtulur
+(yarım kelimeyle başlamaz/bitmez; başa ≤0,2 sn, sona ≤0,4 sn pay).
+
 **Bitiş kontrolü:** Bölmeden sonra Claude her reel'in bitişine bir kez daha bakar (bitişten sonraki ~2,5 dk'lık
 transkript + oyun ekranının kareleri): oyunlarda turlar arası kategori değişimi yeni reel sayılmaz, reel
 bitiş ekranıyla ("Başardınız", skor tamamlandı) ve son tepkilerle biter; "bir tane daha oynayalım mı" dışarıda

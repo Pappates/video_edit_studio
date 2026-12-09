@@ -18,10 +18,11 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import audiomix, board, captions, diarize, exporters, layout, markers, media, tighten, visuals, youtube
+from . import (audiomix, board, captions, diarize, exporters, layout, markers, media, names, tighten, visuals,
+               youtube)
 from .config import settings
 from .detector import Cut, detect_all, keep_ranges
-from .reels import Reel, first_n, mark_retakes, split_reels
+from .reels import BOARD_FORMATS, Reel, first_n, mark_retakes, split_reels
 from .reels import _finish as finish_reels
 from .transcribe import replace_text, resegment, transcribe, transcribe_stream
 
@@ -291,6 +292,23 @@ def analyze(job_id: str) -> Job:
                     rd.update(res)
                 job.set(cuts=[c.to_dict() for c in cuts])
             job.set(reels=reel_dicts, reels_method=method)
+            # Karşılaştırma reel'leri ("o mu bu mu" — bölmede Claude 'versus' dedi): konuşulan oyuncu/takım
+            # görselleri şimdiden bulunur ki arayüzde render'dan önce görülüp düzeltilebilsin
+            enrich_ids = [r["id"] for r in reel_dicts if r.get("enrich") and r.get("enabled", True)]
+            if enrich_ids and opts.get("claude", True) and settings.has_claude:
+                job.set(stage="visuals", message=f"{len(enrich_ids)} karşılaştırma reel'i için görseller aranıyor")
+                try:
+                    _find_visuals_for(job, enrich_ids, job.progress("visuals", 0.95, 0.04))
+                except Exception as e:  # noqa: BLE001 — görsel bulunamazsa analiz yine biter
+                    job.set(visuals_error=str(e)[:300])
+            # Liste reel'leri ('list'): tahmin panosu (vedit.board) şimdiden üretilir
+            list_reels = [r for r in reel_dicts if r.get("format") in BOARD_FORMATS and r.get("enabled", True)]
+            if list_reels and opts.get("claude", True) and settings.has_claude:
+                job.set(stage="board", message=f"{len(list_reels)} liste reel'i için tahmin panosu hazırlanıyor")
+                tr_now, cuts_now = job.transcript, job.cuts
+                for rd in list_reels:
+                    _auto_board(job, tr_now, cuts_now, {**rd, **next(
+                        (r.to_dict() for r in job.reels if r.id == rd["id"]), {})})
             # Yatay kayıtta dikey yerleşim bölgelerini (oyun + kameralar) şimdiden bul
             if info.get("has_video") and info.get("width", 0) > info.get("height", 0) and reel_dicts:
                 job.set(stage="layout", message="Dikey yerleşim için oyun/kamera bölgeleri bulunuyor")
@@ -859,6 +877,19 @@ def _find_visuals_for(job: Job, ids: list[str], progress=None) -> tuple[int, lis
     return total, list(dict.fromkeys(all_errors))
 
 
+def _auto_board(job: Job, tr: dict, cuts: list[Cut], reel: dict) -> dict:
+    """Liste türündeki reel için tahmin panosunu üretip reel'e yazar. Claude yoksa ya da hata olursa {} döner
+    (render panosuz yapılır; sonraki render yeniden dener)."""
+    if not settings.has_claude:
+        return {}
+    try:
+        b = board.generate_for_reel(tr, reel, cuts=cuts, context=job.data.get("reel_context", ""))
+    except Exception:  # noqa: BLE001 — ClaudeError / boş transkript: pano olmadan devam
+        return {}
+    _patch_reel(job, reel["id"], lambda r, b=b: r.__setitem__("board", b))
+    return b
+
+
 def generate_boards(job_id: str, reel_ids: list[str] | None = None) -> Job:
     """Seçili reels için doğrulamalı Top-N tahmin panosu üretir (arka planda)."""
     job = Job(job_id)
@@ -1074,6 +1105,12 @@ def render_reels(job_id: str, reel_ids: list[str] | None = None, vertical: str |
             base = f"{_stem(job)}_{r.id}"
             mp4 = job.out_dir / f"{base}.mp4"
             lay = None
+            # Liste reel'i: fotoğraf yerine tahmin panosu (vedit.board) — yoksa bir kez üretilip reel'e saklanır
+            if r.format in BOARD_FORMATS and not (r.board or {}).get("enabled") and use_claude:
+                job.set(message=f"{r.id}: tahmin panosu hazırlanıyor")
+                b = _auto_board(job, tr, cuts, r.to_dict())
+                if b:
+                    r.board = b
             if vertical in layout.MODES and info.get("has_video"):
                 # Her reel kendi düzenine göre: tahmin panosu varsa yüzler üstte + pano altta,
                 # sohbet reel'i yüzler alt alta, oyun reel'i seçilen mod
@@ -1088,11 +1125,19 @@ def render_reels(job_id: str, reel_ids: list[str] | None = None, vertical: str |
             items = visuals.overlay_plan(r.visuals, keeps, out_w, out_h, st.get("visual_pos", "top"),
                                          job.visuals_dir, media.probe, skipped=reel_skipped,
                                          area=lay["game_area"] if lay else None) \
-                if st.get("visuals", True) and r.enrich else []
+                if st.get("visuals", True) and r.enrich and not has_board else []
             skipped += [f"{r.id}: {s}" for s in reel_skipped]
-            ass = captions.build_ass(tr, keeps, out_w, out_h, style=st.get("captions"),
+            # Altyazıda yabancı isimler: Whisper'ın Türkçe yazımı düzeltilir, büyük harfte Türkçe kural uygulanmaz
+            fixes = r.name_fixes
+            if st.get("captions") and not fixes and use_claude and settings.has_claude:
+                job.set(message=f"{r.id}: altyazıdaki isimler kontrol ediliyor")
+                fixes = names.reel_name_fixes(tr["segments"], r.to_dict(), job.data.get("reel_context", ""))
+                if fixes:
+                    _patch_reel(job, r.id, lambda reel, f=fixes: reel.update(name_fixes=f))
+            r_tr = names.apply(tr, fixes or {}, (r.start, r.end))
+            ass = captions.build_ass(r_tr, keeps, out_w, out_h, style=st.get("captions"),
                                      position=st.get("caption_pos", "bottom"), visual_items=items,
-                                     foreign=captions.foreign_names(r.visuals),
+                                     foreign=captions.foreign_names(r.visuals) | names.foreign_keys(fixes or {}),
                                      margin_v=lay["caption_margin"] if lay else None,
                                      board=r.board if has_board else None,
                                      board_area=lay["game_area"] if lay else None) \
@@ -1102,7 +1147,7 @@ def render_reels(job_id: str, reel_ids: list[str] | None = None, vertical: str |
                                loudnorm=st.get("loudnorm"),
                                progress=job.progress("render", n / len(reels), 1 / len(reels)))
             srt = job.out_dir / f"{base}.srt"
-            srt.write_text(exporters.to_srt(tr, keeps, max_chars=28, max_dur=2.2), encoding="utf-8")
+            srt.write_text(exporters.to_srt(r_tr, keeps, max_chars=28, max_dur=2.2), encoding="utf-8")
             reel_outputs[r.id] = {"video": mp4.name, "srt": srt.name}
             insta_lines.append(f"### {r.id} — {r.title}\n{r.caption}\n{' '.join(r.hashtags)}\n")
         cap = job.out_dir / f"{_stem(job)}_captions.md"

@@ -15,13 +15,18 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import markers, media
+from . import boundaries, markers, media
 from .claude_client import ClaudeError, call_json, image_block, text_block
 from .claude_review import fmt_segment
 from .config import settings
 
 MAX_FRAMES = 48
 MIN_REEL_SEC = 8.0
+# Bundan uzun aralık tek Claude çağrısına verilmez: pencere pencere bölünür (dikkat dağılmasın,
+# kare yoğunluğu düşmesin). Pencereler WINDOW_OVERLAP_SEC kadar üst üste biner.
+SPLIT_WINDOW_SEC = 600.0
+SPLIT_MAX_SINGLE_SEC = 840.0
+WINDOW_OVERLAP_SEC = 120.0
 
 
 @dataclass
@@ -48,6 +53,13 @@ class Reel:
     tight_note: str = ""
     tight_before: float = 0.0
     tight_after: float = 0.0
+    tight_beats: list[dict] = field(default_factory=list)   # kısaltmanın yapı haritası (kanca/gelişme/sonuç…)
+    tight_protect: list = field(default_factory=list)       # hiçbir kesimin kırpmadığı aralıklar (oyunda sonuç anı)
+    # Altyazı isim düzeltmesi (vedit.names): {"fixes": [{heard, correct}], "foreign": [...]}; boş = sorulmadı
+    name_fixes: dict = field(default_factory=dict)
+    # Reel türü (bölmede Claude seçer): game | list | versus | talk | other. versus → enrich (fotoğraf) açık,
+    # list → tahmin panosu (vedit.board).
+    format: str = ""
     marker: str = ""          # çekimde söylenen işaret ("2. reel", "yeni reel")
     retake: str = ""          # aynı numara sonra yeniden çekildiyse açıklama (bu reel kapalı gelir)
     # İçerik ekle: işaretliyse konuya göre görseller (oyuncu/takım resimleri, sıra numaraları) eklenir.
@@ -86,6 +98,13 @@ Görevin her reel'in nerede başlayıp bittiğini bulmak:
 - Sınır ipuçları: konu değişimi, yeni bir selamlama/giriş, uzun duraklama, kadraj/mekân/kıyafet/ışık değişimi (karelere bak).
 - Aynı reel birden fazla kez baştan çekilmişse, SON TAM denemeyi seç; önceki yarım denemeleri 'discarded'a koy.
 - Reels arasındaki hazırlık konuşmaları, kamera ayarı, gülüşmeler 'discarded' olur.
+- Aday sınırlar PUANLIDIR ve gerekçesi yazılıdır (işaret, açılış/kapanış kalıbı, duraklama P, sahne S,
+  konu değişimi). Yüksek puanlı aday güçlü ipucudur ama tek başına karar değildir: içeriğe bak.
+  Tek bir duraklama ya da sahne değişimi reel içinde de olur; iki güçlü sinyal birlikteyse sınır kesindir.
+- start_id reel'in GERÇEK ilk cümlesi olmalı: kanca/açılış. Öncesindeki "hazır mısın", "kayıtta mı",
+  "3 2 1", "tamam başlıyorum", kamera ayarı reel'e girmez. end_id kapanış/sonuç cümlesi olmalı.
+- Yeniden çekilen reel'de genelde son TAM deneme en iyisidir; ama son deneme yarım kaldıysa ya da
+  bozulduysa önceki tam denemeyi seç ve diğerlerini 'discarded'a koy.
 - Bir reel genelde 15-90 sn'dir; 8 sn'den kısa parçalar reel değildir.
 - Reel içindeki küçük takılmaları dert etme; onları ayrı bir adım temizliyor.
 - "S1:", "S2:" etiketleri konuşmacıyı gösterir; kamera arkasından gelen kısa yönlendirmeler reel'e dahil değildir.
@@ -100,14 +119,27 @@ Görevin her reel'in nerede başlayıp bittiğini bulmak:
   edilmez (start_id işaretten SONRAKİ segment olsun). Aynı numara birden fazla geçiyorsa o reel yeniden
   çekilmiştir: son tam denemeyi al, öncekileri 'discarded'a koy. İşaretler listesi aşağıda ayrıca verilir.
 
+- REEL TÜRÜ ("format"): her reel için seç —
+  "game": ekranda oynanan bir oyun (Frekans/Wavelength, quiz uygulaması, tahmin oyunu);
+  "list": sıralama/liste ("ilk 5", "en iyi 10", "3 numara", bir kategorideki oyuncuları tek tek sayma);
+  "versus": karşılaştırma/seçim ("o mu bu mu", "X mi Y mi", "hangisini seçerdin", iki oyuncu/takım kıyası);
+  "talk": sohbet/anlatım; "other": hiçbiri. Liste ve karşılaştırmada konuşulan isimlerin görselleri reel'e
+  eklenecek; bu yüzden ekranda oyun oynanmıyor ve kişiler/takımlar sayılıyor ya da kıyaslanıyorsa "list"
+  ya da "versus" seç.
+
 Yalnızca JSON döndür."""
+
+ENRICH_FORMATS = {"versus"}   # bu türdeki reel'lere konuya göre görseller (fotoğraf) otomatik eklenir
+BOARD_FORMATS = {"list"}      # bu türde fotoğraf yerine tahmin panosu otomatik üretilir (vedit.board)
+FORMATS = ("game", "list", "versus", "talk", "other")
 
 PROMPT = """Video süresi: {duration:.1f} sn
 
 Transkript (#id [başlangıç-bitiş sn] metin):
 {segments}
 
-Aday sınırlar (sn) — uzun duraklama (P) ve sahne değişimi (S):
+Aday sınırlar — "#id öncesi": o segmentten önce yeni reel başlayabilir; puan ne kadar yüksekse o kadar
+olası (işaret, açılış/kapanış kalıbı, P=duraklama, S=sahne değişimi, konu↓=konu değişimi):
 {candidates}
 
 Konuşmacının söylediği reel işaretleri (kesin sınır; işaret cümlesi reel'e girmez):
@@ -119,29 +151,25 @@ Ardından zaman etiketli kareler geliyor.
 {{
   "reels": [{{"start_id": <int>, "end_id": <int>, "title": "<kısa başlık>", "hook": "<ilk 3 sn'de söylenen kanca cümle>",
              "summary": "<1 cümle>", "caption": "<Instagram açıklaması, Türkçe, 1-3 cümle>",
-             "hashtags": ["#..."], "confidence": <0-1>, "notes": "<sınır kararı gerekçesi>"}}],
+             "hashtags": ["#..."], "confidence": <0-1>, "notes": "<sınır kararı gerekçesi>",
+             "format": "game|list|versus|talk|other"}}],
   "discarded": [{{"start_id": <int>, "end_id": <int>, "reason": "<neden atıldı>"}}]
 }}"""
 
 
-def _candidates(segs: list[dict], scenes: list[float], min_gap: float = 1.5) -> list[tuple[float, str]]:
-    out = []
-    for a, b in zip(segs, segs[1:]):
-        gap = b["start"] - a["end"]
-        if gap >= min_gap:
-            out.append((round((a["end"] + b["start"]) / 2, 2), f"P {gap:.1f}sn"))
-    out += [(t, "S") for t in scenes]
-    return sorted(out)
+def _candidates(segs: list[dict], scenes: list[float]) -> list[dict]:
+    """Puanlı aday sınırlar (vedit.boundaries.candidates)."""
+    return boundaries.candidates(segs, scenes, markers.find_markers(segs))
 
 
-def _sample_times(duration: float, candidates: list[tuple[float, str]], start: float = 0.0) -> list[float]:
+def _sample_times(duration: float, candidates: list[dict], start: float = 0.0) -> list[float]:
     """Claude'a gösterilecek kare zamanları; [start, duration] aralığında."""
     span = max(1.0, duration - start)
     step = max(6.0, span / (MAX_FRAMES * 0.6))
     times = [round(t, 1) for t in _frange(start + 1.0, duration - 0.5, step)]
-    # Sahne değişimlerinin hemen sonrası (yeni kadrajı görmek için)
+    # En olası sınırların hemen sonrası (yeni kadrajı/kişiyi görmek için) — yüksek puanlılar önce
     budget = MAX_FRAMES - len(times)
-    for t, kind in candidates:
+    for t in [c["t"] for c in sorted(candidates, key=lambda c: -c["score"])]:
         if budget <= 0:
             break
         if all(abs(t + 0.8 - x) > step / 3 for x in times):
@@ -180,6 +208,8 @@ def split_with_claude(video: str | Path, transcript: dict, info: dict, progress=
     segs = transcript["segments"]
     duration = info["duration"]
     start, end = window or (0.0, duration)
+    if segs and end - start > SPLIT_MAX_SINGLE_SEC:
+        return _split_windowed(video, transcript, info, progress, start, end)
     partial = window is not None and (start > 0.5 or end < duration - 0.5)
     if progress:
         progress(0.1, "Sahne değişimleri aranıyor")
@@ -189,7 +219,7 @@ def split_with_claude(video: str | Path, transcript: dict, info: dict, progress=
     prompt = PROMPT.format(
         duration=duration,
         segments="\n".join(fmt_segment(s) for s in segs),
-        candidates=", ".join(f"{t}({k})" for t, k in cands) or "(yok)",
+        candidates=boundaries.prompt_lines(cands),
         markers=markers.prompt_lines(markers.find_markers(segs)),
     )
     if partial:
@@ -221,6 +251,34 @@ def split_with_claude(video: str | Path, transcript: dict, info: dict, progress=
     return reels
 
 
+def _split_windowed(video, transcript: dict, info: dict, progress, start: float, end: float) -> list[Reel]:
+    """Uzun aralığı ~10 dk'lık, üst üste binen pencerelerle böler. Her pencerede yarım kalan son reel
+    atılır; bir sonraki pencere son bulunan reel'in bitişinden başlar, böylece reel bütün olarak görülür.
+    Reel bulunamayan pencerede WINDOW_OVERLAP_SEC geri gidilerek devam edilir (sınırdaki reel kaçmasın)."""
+    segs = transcript["segments"]
+    found: list[Reel] = []
+    a = start
+    while a < end - 1.0:
+        b = min(end, a + SPLIT_WINDOW_SEC)
+        if end - b < 120.0:          # kalan küçük parçayı ayrı pencereye bırakma
+            b = end
+        part = [s for s in segs if s["start"] >= a - 0.01 and s["start"] < b]
+        if progress:
+            progress(min(0.85, 0.05 + 0.8 * (a - start) / max(1.0, end - start)),
+                     f"{a / 60:.0f}.–{b / 60:.0f}. dakika reels'e bölünüyor")
+        new: list[Reel] = []
+        if part:
+            new = split_with_claude(video, {**transcript, "segments": part}, info, None,
+                                    window=(a, b))
+            new = [r for r in new if r.start >= a - 0.5]
+        found += new
+        if b >= end:
+            break
+        nxt = max((r.end for r in new), default=b - WINDOW_OVERLAP_SEC)
+        a = max(nxt, a + 60.0)       # her turda en az 1 dk ilerle
+    return _finish(found)
+
+
 def reels_from_decision(segs: list[dict], data: dict, duration: float) -> list[Reel]:
     """Claude'un {"reels": [...]} kararını segment sınırlarına oturtulmuş Reel listesine çevirir.
     "complete": false işaretli (parça sonunda yarım kalan) reels alınmaz."""
@@ -233,10 +291,12 @@ def reels_from_decision(segs: list[dict], data: dict, duration: float) -> list[R
         start, end = _snap(segs, s_id, e_id, duration)
         if end - start < MIN_REEL_SEC:
             continue
+        fmt = r.get("format") if r.get("format") in FORMATS else ""
         reels.append(Reel(start, end, r.get("title", ""), r.get("hook", ""), r.get("summary", ""),
                           r.get("caption", ""), list(r.get("hashtags", []))[:15],
                           float(r.get("confidence", 0.7)), r.get("notes", ""),
-                          seg_ids=list(range(s_id, e_id + 1))))
+                          seg_ids=list(range(s_id, e_id + 1)), format=fmt,
+                          enrich=fmt in ENRICH_FORMATS))
     return _finish(reels)
 
 
@@ -260,7 +320,7 @@ def prepare_packet(video: str | Path, transcript: dict, info: dict, out_dir: str
     body = PROMPT.format(
         duration=info["duration"],
         segments="\n".join(fmt_segment(s) for s in segs),
-        candidates=", ".join(f"{t}({k})" for t, k in cands) or "(yok)",
+        candidates=boundaries.prompt_lines(cands),
         markers=markers.prompt_lines(markers.find_markers(segs)),
     ).replace("Ardından zaman etiketli kareler geliyor.", "Kareler (görmek için dosyaları açın):\n" + "\n".join(frame_lines))
     packet = out_dir / "packet.md"
@@ -279,6 +339,8 @@ def split_heuristic(video: str | Path, transcript: dict, info: dict, min_gap: fl
     partial = window is not None and end < info["duration"] - 0.5
     scenes = media.scene_changes(video, start=start, end=end if window else None) if info.get("has_video") else []
     marks = {m["seg_id"]: m for m in markers.find_markers(segs)}
+    # Açılış/kapanış kalıbı + duraklama/sahne/konu değişimi birlikte güçlüyse de sınır (puan ≥ 2.5)
+    strong = {c["before_id"] for c in boundaries.candidates(segs, scenes, list(marks.values()), min_score=2.5)}
     # (grup, işaretle mi başladı) — işaret kesin sınırdır; yalnızca işaretten oluşan segment gruba girmez
     groups: list[tuple[list[dict], bool]] = []
     cur: list[dict] = []
@@ -289,7 +351,7 @@ def split_heuristic(video: str | Path, transcript: dict, info: dict, min_gap: fl
         if prev is not None:
             gap = b["start"] - prev["end"]
             scene_near = any(prev["end"] - 0.5 <= t <= b["start"] + 0.5 for t in scenes)
-            if mk or gap >= min_gap or (gap >= 1.2 and scene_near):
+            if mk or gap >= min_gap or (gap >= 1.2 and scene_near) or (gap >= 0.8 and b["id"] in strong):
                 if cur:
                     groups.append((cur, hard))
                 cur, hard = [], False
@@ -348,8 +410,119 @@ def split_reels(video: str | Path, transcript: dict, info: dict, progress=None,
         reels, method = split_heuristic(video, transcript, info, window=window), "heuristic"
     if method == "claude" and reels:
         limit = window[1] if window else info["duration"]
+        floor = window[0] if window else 0.0
+        reels = refine_starts(video, transcript["segments"], reels, info, floor, progress)
         reels = refine_ends(video, transcript["segments"], reels, info, limit, progress)
-    return mark_retakes(apply_markers(reels, transcript["segments"])), method
+    reels = apply_markers(reels, transcript["segments"])
+    return mark_retakes(snap_edges(reels, transcript["segments"])), method
+
+
+def snap_edges(reels: list[Reel], segs: list[dict]) -> list[Reel]:
+    """Son adım: her reel'in başını ve sonunu kelime arasına oturtur (vedit.boundaries). Çakışma kırpma,
+    işaret düzeltme ve başlangıç/bitiş kontrolü sınırı kelimenin ortasına düşürebiliyordu; reel yarım
+    kelimeyle başlamaz/bitmez. Komşu reel'e taşmaz. Kısa kalan reel olduğu gibi bırakılır."""
+    words = boundaries.words_of(segs)
+    if not words:
+        return reels
+    ordered = sorted(reels, key=lambda r: r.start)
+    for n, r in enumerate(ordered):
+        floor = ordered[n - 1].end if n > 0 else float("-inf")
+        ceil = ordered[n + 1].start if n + 1 < len(ordered) else float("inf")
+        s = boundaries.snap_start(words, r.start, floor)
+        e = boundaries.snap_end(words, r.end, ceil)
+        if e - s >= MIN_REEL_SEC:
+            r.start, r.end = s, e
+    return reels
+
+
+START_SYSTEM = """Sen video editörüsün. Bir reel'in nerede BAŞLAMASI gerektiğini kontrol ediyorsun. Reel'in ilk
+saniyeleri izleyiciyi tutan kancadır: reel doğrudan içeriğin ilk cümlesiyle (kanca/açılış/soru/oyunun
+başlangıcı) başlamalı.
+
+- Reel'e GİRMEZ: hazırlık ve çekim lojistiği ("hazır mısın", "kayıtta mı", "çekiyor mu", "3 2 1", "tamam
+  başlıyorum", "kamera", "ışık"), "1. reel" / "yeni reel" gibi işaretler, önceki reel'in son sözleri ve
+  tepkileri, reels arası muhabbet.
+- Açılış birden çok kez denendiyse ("Selam arkadaşlar bugün... ay pardon. Selam arkadaşlar bugün...")
+  reel SON TAM açılış denemesiyle başlar.
+- Şu anki başlangıç kancayı/ilk cümleyi kesmişse (reel bir cümlenin ortasından ya da konunun ortasından
+  başlıyorsa) başlangıcı geri al. Konuyu kuran cümle reel'in parçasıdır.
+- Oyunlarda reel oyunun kurulduğu/ilk kategorinin söylendiği yerden başlar; kural anlatımı kısa ise dahil.
+- Karelere bak: kadraj/kişi/kıyafet değişimi yeni reel'in başladığını gösterebilir.
+
+Yalnızca JSON döndür."""
+
+START_PROMPT = """Reel: {title}
+Özet: {summary}
+Reel şu an #{cur_id} ile başlıyor (t={start:.1f} sn) ve #{end_id} ile bitiyor.
+
+Başlangıç çevresindeki transkript (#id [başlangıç-bitiş sn] metin):
+{segments}
+
+Ardından zaman etiketli kareler geliyor.
+
+İstenen JSON: {{"start_id": <reel'in olması gereken ilk segmenti>, "changed": true|false,
+  "reason": "<kısa Türkçe gerekçe: reel neden burada başlıyor>"}}"""
+
+START_LOOKBACK_SEC = 45.0
+START_LOOKAHEAD_SEC = 30.0
+
+
+def refine_starts(video: str | Path, segs: list[dict], reels: list[Reel], info: dict,
+                  floor: float = 0.0, progress=None) -> list[Reel]:
+    """Her reel'in başlangıcını Claude'a bir kez daha sorar: başlangıçtan ~45 sn öncesi ve ~30 sn sonrası
+    transkript + kareler. Bölme adımı tüm videoya bir bakışta karar verdiği için reel'i hazırlık
+    konuşmasıyla ya da kancadan sonra başlatabiliyordu. Başlangıç önceki reel'in bitişinden geriye gitmez,
+    reel 8 sn'den kısa kalacaksa değişmez; Claude hatasında reel olduğu gibi kalır."""
+    if not segs:
+        return reels
+    ordered = sorted(reels, key=lambda r: r.start)
+    by_id = {s["id"]: s for s in segs}
+    order = {s["id"]: k for k, s in enumerate(segs)}
+    for n, r in enumerate(ordered):
+        prev_end = ordered[n - 1].end if n > 0 else floor
+        lo = max(prev_end, r.start - START_LOOKBACK_SEC)
+        hi = min(r.end, r.start + START_LOOKAHEAD_SEC)
+        win = [s for s in segs if s["end"] > lo + 0.05 and s["start"] < hi]
+        inside = [s for s in segs if s["start"] >= r.start - 0.3 and s["end"] <= r.end + 0.5]
+        if len(win) < 2 or not inside:
+            continue
+        if progress:
+            progress(0.85, f"{r.id or 'reel'}: başlangıç kontrol ediliyor")
+        content: list[dict] = [text_block(START_PROMPT.format(
+            title=r.title or "(başlıksız)", summary=r.summary or r.hook or "-", cur_id=inside[0]["id"],
+            end_id=inside[-1]["id"], start=r.start, segments="\n".join(fmt_segment(s) for s in win)))]
+        try:
+            with tempfile.TemporaryDirectory(prefix="vedit_start_") as td:
+                if info.get("has_video"):
+                    a, b = max(lo, r.start - 20.0), min(hi, r.start + 10.0)
+                    step = max(4.0, (b - a) / 5)
+                    t, k = a, 0
+                    while t <= b and k < 6:
+                        p = Path(td) / f"s{k:02d}.jpg"
+                        try:
+                            media.extract_frame(video, t, p, width=512)
+                            content += [text_block(f"Kare t={t:.1f} sn"), image_block(p)]
+                        except RuntimeError:
+                            pass
+                        t, k = t + step, k + 1
+                data = call_json(content, system=START_SYSTEM)
+        except ClaudeError:
+            continue
+        start_id = data.get("start_id") if isinstance(data, dict) else None
+        if start_id not in by_id or start_id not in {s["id"] for s in win}:
+            continue
+        k = order[start_id]
+        seg = by_id[start_id]
+        before = segs[k - 1]["end"] if k > 0 else 0.0
+        new_start = round(max(prev_end, before, seg["start"] - 0.2), 3)
+        if r.end - new_start < MIN_REEL_SEC or abs(new_start - r.start) < 0.5:
+            continue
+        reason = str(data.get("reason") or "")[:200]
+        r.notes = (f"Başlangıç {r.start:.1f} → {new_start:.1f} sn düzeltildi: {reason}. " + (r.notes or "")).strip()
+        r.start = new_start
+        if seg.get("text"):
+            r.hook = seg["text"][:300]   # kanca, reel'in yeni ilk cümlesi
+    return reels
 
 
 DESCRIBE_SYSTEM = """Sen sosyal medya editörüsün. Sınırlarını ekibin elle belirlediği TEK bir reel'in transkripti
@@ -388,7 +561,8 @@ END_SYSTEM = """Sen video editörüsün. Bir reel'in nerede BİTMESİ gerektiği
 konu/oyun bütünüdür: erken biterse izleyici sonucu göremez, geç biterse ilgisiz konuşma girer.
 
 - Oyunlarda reel oyunun BİTİŞİYLE biter: son turun sonucu, kazanma/bitiş ekranı ("Başardınız",
-  "Kazandınız", "Oyun bitti", skor hedefe ulaştı) ve hemen ardından gelen son tepkiler. Turlar arasında
+  "Kazandınız", "Oyun bitti", skor hedefe ulaştı) ve hemen ardından gelen KISA son tepki (birkaç saniye).
+  Oyun bittikten sonraki uzun yorumlar, değerlendirmeler ve sohbet reel'e girmez. Turlar arasında
   kategori değişmesi, "hazır mısın", "yeni kategori", "bakabilirsin" gibi geçişler oyunun DEVAMIDIR.
 - Konu anlatımında anlatım ve kapanış cümlesiyle biter.
 - "Bir tane daha oynayalım mı", yeni kategori/konu seçme sohbeti, kamera ayarı, "ikinci reel" gibi işaretler

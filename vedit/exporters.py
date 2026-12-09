@@ -127,7 +127,11 @@ def aligned_words(transcript: dict, keeps: list[tuple[float, float]]) -> list[tu
             ns = ns if ns is not None else remap(mid, keeps)
             ne = ne if ne is not None else remap(mid, keeps)
             text = w["word"].strip()
-            if text:
+            if text and text[0] in "'’" and words:
+                # Whisper eki bazen ayrı kelime yazar ("Pippen 'ın"): önceki kelimeye bitiştir
+                ps, pe, pt = words[-1]
+                words[-1] = (ps, max(pe, ne), pt + text)
+            elif text:
                 words.append((ns, ne, text))
     return words
 

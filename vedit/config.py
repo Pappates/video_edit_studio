@@ -82,6 +82,9 @@ class Settings:
     pexels_api_key: str = field(default_factory=lambda: _env("PEXELS_API_KEY", ""))
     # Wikipedia araması önce bu dilde, bulunamazsa İngilizce yapılır
     wiki_lang: str = field(default_factory=lambda: _env("WIKI_LANG", "tr"))
+    # Wikimedia User-Agent kuralı: toplu istek yapan araç iletişim bilgisi (e-posta/URL) göstermeli; yoksa
+    # istekler sınırlanır (HTTP 429). Yalnızca Wikimedia isteklerinin User-Agent başlığına eklenir.
+    wiki_contact: str = field(default_factory=lambda: _env("WIKI_CONTACT", ""))
 
     # --- Depolama ---
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "data")).resolve())

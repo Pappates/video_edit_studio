@@ -25,8 +25,9 @@ LEVELS: dict[str, dict] = {
               "rule": "Yalnızca açıkça gereksiz olanları kes: uzun bekleme, kategori/kağıt yazma-değiştirme, "
                       "ekip içi lojistik, konu dışı laflar. Oyunun/anlatının akışına dokunma; emin değilsen KESME."},
     "medium": {"name": "Orta", "silence_min": 0.8, "silence_keep": 0.35,
-               "rule": "Lojistiğin hepsini kes; ayrıca uzayan açıklamaları, gereksiz tekrarlanan tahmin/yorumları ve "
-                       "tempoyu düşüren ara konuşmaları kısalt. Her turun/maddenin özü ve sonucu kalsın."},
+               "rule": "Lojistiğin hepsini kes; ayrıca uzayan açıklamaları, aynı tahminin birebir tekrarlarını, uzun "
+                       "sessiz düşünmeyi ve tempoyu düşüren ara konuşmaları kısalt. Her turun/maddenin özü, "
+                       "cevaplayanın tahminleri ve sonucu kalsın."},
     "aggressive": {"name": "Agresif", "silence_min": 0.6, "silence_keep": 0.25,
                    "rule": "Sadece hikâyeyi anlatmak için GEREKLİ olan kalsın: kanca, her adımın en kısa hali, "
                            "doruk/sonuç anı ve en iyi tepki. İzleyici anlamaya devam ettiği sürece cesurca kes."},
@@ -39,12 +40,48 @@ SYSTEM = """Sen kısa video (Instagram Reels / TikTok / YouTube Shorts) editör�
 veriliyor; reel konu olarak ayrılmış. Görevin MANTIKSAL BÜTÜNLÜĞÜ VE KONUŞMA AKIŞINI BOZMADAN yalnızca gerçekten
 gereksiz yerleri temizleyip videoyu akıcı hale getirmek.
 
+ÖNCE YAPIYI ÇIKAR ("beats"), SONRA KES. Reel'in tüm segmentlerini sırayla rollere ayır:
+- hook: ilk cümle/soru/kategori duyurusu — izleyiciyi tutan giriş. KESİLMEZ.
+- setup: konuyu/oyunu/kuralı kuran bilgi. Sonraki bir anı anlamak için gerekiyorsa "keep": "must".
+- development: gelişme — maddeler, turlar, tahminler, ipuçları. Her turun/maddenin ÖZÜ kalmalı; uzayan
+  kısmı kesilebilir. Bir oyun turunun özü = kategori/soru + verilen ipucu (ör. söylenen oyuncu adı) +
+  tahmin/hamle (ibreyi yönlendirme: "sağa doğru", "biraz daha yukarı", "dur" — en az kısa bir anı) +
+  sonuç/puan. Bu dördünden biri kesilirse sonuç havada kalır: ipucu ve hamleyi "must" yap.
+- climax: doruk — doğru cevap, kazanma, sürpriz, punchline. KESİLMEZ.
+- payoff: sonuç ve hemen ardından gelen tepki ("başardık", "iyi iyi güzel", kahkaha). KESİLMEZ.
+- cta: kapanış/çağrı ("yorumlarınızı bekliyoruz", "takip edin"). KESİLMEZ.
+- filler: lojistik, bekleme, konu dışı — kesilebilir.
+Kesimleri yalnızca filler'dan, keep="optional" setup'lardan ve development'ın uzayan kısımlarından seç.
+
+SORU–CEVAP / TAHMİN OYUNLARI (Nereden Nereye, liste tahmini, quiz, "kim bu oyuncu"): reel'in izlenme sebebi
+CEVAPLAYANIN DÜŞÜNMESİ VE TAHMİNLERİDİR. Direkt sonuca atlamak reel'in anlamını kaydırır.
+- Cevaplayanın her tahmini ("Fransa liginden geliyor", "Sampdoria'dan sonra Sporting", "Galatasaray mı
+  İstanbulspor mu?"), yanlış cevapları, "bilemedim/bilmiyorum"u ve doğru cevabı bulduğu an "must"tır.
+- Tahmine giden akıl yürütmenin ÖZÜ kalır (neden o takımı düşündüğü — bir-iki cümle). Yalnızca aynı tahminin
+  üçüncü-dördüncü kez tekrarı, uzun sessiz düşünme ve konu dışı laflar kısaltılabilir.
+- Soruyu soranın ipucu ve onayı ("evet", "yok", "doğru") cevabın anlaşılması için gerekiyorsa kalır.
+- Cevaplayanın ZORLANDIĞI anlar reel'in eğlencesidir: "Chelsea değil mi?", "dur dur bulacağım", "niye
+  zorlandım", "ipucu istiyorum", yanlış tahminler — kesme. İpucu isteği, verilen ipucu ve ipucundan sonraki
+  tahmin birlikte kalır (ipucu verilip isteği kesilirse cevap havada kalır).
+- Emin değilsen cevaplayanın sözünü KESME.
+- "answerer": soruları cevaplayan / tahmin eden kişinin konuşmacı etiketi (Frekans'ta ibreyi yönlendiren
+  tahmin eden kişi). Bu kişinin sözlerinden yalnızca lojistik ve birebir tekrar kesilebilir — hedef süre
+  aşılıyorsa istemdeki "HEDEF SÜRE AŞILIYOR" sırası geçerlidir (uzun takılmalar kısaltılabilir).
+
+FREKANS / WAVELENGTH: iki rol var. İPUCU VEREN kişi (oyuncu ismi söyleyen) ipucunu bulmak için uzun düşünür
+("kim olabilir", "dur bakayım", "şey… şimdi…", isim arama) — bu düşünme kısmını SIKI kes, yalnızca verdiği
+ipucu (söylediği oyuncu adı) ve kısa bir gerekçe kalsın. TAHMİN EDEN kişinin ibreyi yönlendirmesi, tahmini ve
+sonucu ise korunur. Oyun bitince (skor hedefe/10'a ulaştı, "Başardınız" ekranı) yalnızca hemen ardından gelen
+kısa tepki (birkaç saniye) kalsın; sonrasındaki uzun yorumlar, değerlendirme ve sohbet kesilir.
+Bir sonucun/tepkinin neye ait olduğu anlaşılmıyorsa, ona yol açan cümle de "must"tır (ör. "yedi puan"
+dedikten sonra gelen "yes!" — tahmin ve puan kalmalı).
+
 Kesilecek tipik şeyler:
 - Oyun/çekim lojistiği: kategori, kart, kağıt yazma/değiştirme ("dur şunu yazayım", "hangi kategori olsun",
   "kalem nerede", "tamam değiştirelim"), sıra belirleme, puan sayma, kuralı uzun uzun anlatma.
 - Bekleme ve dolgu: "hmm", "bir saniye", "düşüneyim" ile uzayan yerler, bir şey olmasını beklerken konuşulanlar.
 - Konu dışı muhabbet, iç espriler, ekip arası konuşmalar.
-- Aynı şeyin ikinci kez söylenmesi, aynı tahminin tekrarı.
+- Aynı cümlenin birebir ikinci kez söylenmesi (farklı bir tahmin ya da yeni bir gerekçe tekrar DEĞİLDİR).
 
 MANTIK BÜTÜNLÜĞÜ — ASLA KESİLMEYECEKLER:
 - Kanca (reel'in ilk cümlesi/sorusu/konusu) ve sonuç/doruk anı ile en iyi tepki — reel'in neden izlendiği.
@@ -59,9 +96,10 @@ MANTIK BÜTÜNLÜĞÜ — ASLA KESİLMEYECEKLER:
 - Bir segmentin yalnızca başındaki/sonundaki birkaç kelime gereksizse (içinde önemli bilgi varsa) TÜM segmenti
   kesme; ya `start_word`/`end_word` ile sadece o kısmı kes ya da hiç kesme.
 
-Bazı segmentlerin yanında ⟨genel temizlik 'muhabbet' dedi⟩ notu olabilir: bu, tüm videoya yalnızca metinle
-bakan ön temizliğin tahminidir ve oyun içi konuşmayı yanlışlıkla muhabbet sanmış olabilir. Kareye ve reel'in
-konusuna bakarak SEN karar ver: gerçekten çekim dışıysa kes, oyunun/konunun parçasıysa bırak.
+Bazı segmentlerin yanında ⟨genel temizlik 'muhabbet' dedi⟩ ya da ⟨genel temizlik 'tekrar' dedi⟩ notu olabilir:
+bu, tüm videoya yalnızca metinle bakan ön temizliğin tahminidir; oyun içi konuşmayı muhabbet, oyunda doğal
+olarak tekrarlanan sözleri ("yedi puan, yedi puan", aynı ipucunu tekrar söyleme) hata sanmış olabilir.
+Kareye ve reel'in konusuna bakarak SEN karar ver: gerçekten gereksizse kes, akışın parçasıysa bırak.
 
 Segmentlerde "S1:", "S2:" konuşmacıyı gösterir. Yalnızca segment numaralarıyla cevap ver; ardışık
 segmentleri tek kesimde birleştir. Emin olmadığın yerlerde confidence'ı düşük ver (<0.55). Yalnızca JSON döndür."""
@@ -75,12 +113,27 @@ Seviye — {level_name}: {rule}
 Kalan transkript (#id [başlangıç-bitiş sn] metin):
 {segments}
 
-İstenen JSON:
-{{"cuts": [{{"start_id": <int>, "end_id": <int>, "kind": "logistics|waiting|offtopic|redundant|slow",
+İstenen JSON (beats tüm segmentleri sırayla, boşluksuz kapsasın):
+{{"answerer": "<soruları cevaplayan / tahmin eden konuşmacının etiketi, ör. S1; soru-cevap yoksa null>",
+  "beats": [{{"start_id": <int>, "end_id": <int>, "role": "hook|setup|development|climax|payoff|cta|filler",
+             "keep": "must|optional", "note": "<çok kısa: bu kısım ne>"}}],
+  "cuts": [{{"start_id": <int>, "end_id": <int>, "kind": "logistics|waiting|offtopic|redundant|slow",
             "reason": "<kısa Türkçe gerekçe>", "confidence": <0-1>,
             "start_word": "<isteğe bağlı: segmentin ortasından kesilecekse ilk kelime>",
             "end_word": "<isteğe bağlı: segmentin ortasında bitecekse son kelime>"}}],
   "summary": "<1 cümle: neyi kestin, ne kaldı>"}}{frames_note}"""
+
+PROTECTED_ROLES = {"hook", "climax", "payoff", "cta"}
+ANSWERER_CUTTABLE = {"logistics", "redundant"}   # cevaplayanın sözlerinde yalnızca bu türler kesilebilir
+DEFAULT_TARGET_SEC = 150.0   # orta yol: Instagram/Shorts 3 dk sınırının altında, cevaplar korunarak
+
+TARGET_RULE = """HEDEF SÜRE AŞILIYOR — hedefe inmek için bu SIRAYLA kes:
+  1. lojistik, hazırlık, sorunun tekrar sorulması, soranın ara lafları;
+  2. ipucu verenin düşünmesi (Frekans);
+  3. cevaplayanın AYNI noktada uzun süre takıldığı yerler: takılmayı kısalt ama her sorunun şunları kalsın —
+     ilk tahmini, ipucu isteği + verilen ipucu, cevabı bulduğu/bilemediği an ve tepkisi (bunları "must" yap);
+  4. hâlâ uzunsa: aynı yanlış tahminin tekrarları, ikincil yorumlar.
+Hiçbir sorunun cevabı/sonucu kesilmesin; soru sorulup doğrudan sonuca atlanmasın."""
 
 VERIFY_SYSTEM = """Sen kısa video kurgu denetçisisin. Bir editörün önerdiği kesimler uygulandıktan sonra REEL'İN
 KALAN METNİ sana veriliyor (kesilen yerler [KESİLDİ #k: ...] olarak işaretli).
@@ -89,6 +142,8 @@ Görevin İZLEYİCİ GÖZÜYLE mantık bütünlüğünü kontrol etmek:
 - Kesilen bir yer yüzünden hemen arkasından gelen cümle anlamsız kalıyor mu? (ör. soru kesilip cevabı kalmış,
   "o / bunu / orası" gibi zamirin neye gönderme yaptığı gitmiş, kurulum veya ipucu kesilmiş)
 - Bir tahmin/liste oyununda konu tanıtımı, doğru tahmin veya sonucun kendisi yanlışlıkla kesilmiş mi?
+- Cevaplar: her sorudan sonra cevaplayanın tahmini/cevabı duyuluyor mu? Soru sorulup doğrudan "doğru!" ya da
+  sonuca atlanıyorsa, cevabın ve tahminin bulunduğu kesimi geri aç. Cevaplayanın tahminleri reel'in özüdür.
 - Cümle ortadan kopup tuhaf bir geçiş oluşmuş mu?
 
 Sorunlu kesimleri `revert` listesine ekle (yalnızca gerçekten akışı/mantığı bozanları). Sorun yoksa boş liste dön.
@@ -269,17 +324,19 @@ def claude_cuts(segs: list[dict], reel: dict, level: str, target_sec: float | No
 
     def line(s):
         f = next((c for c in flagged if c.start < s["end"] and s["start"] < c.end), None)
-        return fmt_segment(s) + (f"   ⟨genel temizlik 'muhabbet' dedi: {f.reason[:60]}⟩" if f else "")
+        label = DEFER_LABEL.get(f.kind, f.kind) if f else ""
+        return fmt_segment(s) + (f"   ⟨genel temizlik '{label}' dedi: {f.reason[:60]}⟩" if f else "")
     def kept(s):
         mid = (s["start"] + s["end"]) / 2
         return any(a <= mid <= b for a, b in base_keeps)
 
     remaining = [s for s in segs if s["end"] > reel["start"] and s["start"] < reel["end"] and kept(s)]
     if len(remaining) < 2:
-        return [], ""
+        return [], "", []
     cur = sum(b - a for a, b in base_keeps)
     lv = LEVELS[level]
-    target = f" — hedef: {target_sec:.0f} sn veya altı" if target_sec and target_sec < cur else ""
+    over = bool(target_sec and target_sec < cur)
+    target = (f" — hedef: {target_sec:.0f} sn veya altı\n" + TARGET_RULE) if over else ""
     ctx = f"\nİçerik notu (ekipten): {context.strip()[:600]}" if context and context.strip() else ""
     frames = frames or []
     prompt = PROMPT.format(title=reel.get("title") or "(başlıksız)", hook=reel.get("hook") or "-", cur=cur,
@@ -290,40 +347,129 @@ def claude_cuts(segs: list[dict], reel: dict, level: str, target_sec: float | No
     for t, path in frames:
         content += [text_block(f"Kare t={t:.1f} sn"), image_block(path)]
     data = call_json(content, system=SYSTEM)
+    data = data if isinstance(data, dict) else {}
     by_id = {s["id"]: s for s in remaining}
-    first_id = remaining[0]["id"]
+    ids = [s["id"] for s in remaining]
+    beats = parse_beats(data.get("beats"), ids)
+    protected = protected_ids(beats, ids)
+    # Cevaplayan / tahmin eden kişinin sözleri: yalnızca lojistik ve birebir tekrar kesilebilir (talimat tek
+    # başına yetmiyordu — cevaplayanın zorlandığı anlar "yavaş kısım" diye atılıp sonuç havada kalıyordu)
+    answerer = str(data.get("answerer") or "").strip()
+    # Hedef süre aşılıyorsa (orta yol): cevaplayanın uzun takılmaları kısaltılabilir; her sorunun özü
+    # (ilk tahmin, ipucu isteği + ipucu, cevabı bulduğu an) Claude'un "must" beats'iyle korunur.
+    answer_ids = {s["id"] for s in remaining if answerer and s.get("speaker") == answerer} if not over else set()
     out: list[Cut] = []
     thresh = ENABLE_THRESH.get(level, 0.55)
-    for c in data.get("cuts", []) if isinstance(data, dict) else []:
+    for c in data.get("cuts", []):
         s_id, e_id = c.get("start_id"), c.get("end_id")
         if s_id not in by_id or e_id not in by_id or s_id > e_id:
             continue
-        if s_id == first_id and e_id == remaining[-1]["id"]:
+        span = [k for k in ids if s_id <= k <= e_id]
+        if len(span) == len(ids):
             continue   # reel'in tamamını kesmek geçersiz bir karar
-        a, b = _snap(by_id, remaining, s_id, e_id,
-                     str(c.get("start_word") or ""), str(c.get("end_word") or ""))
-        if b - a < MIN_CUT_SEC:
-            continue
         kind = c.get("kind") if c.get("kind") in KIND_TR else "slow"
         try:
             conf = float(c.get("confidence", 0.75))
         except (TypeError, ValueError):
             conf = 0.75
-        text = " ".join(by_id[k]["text"] for k in sorted(by_id) if s_id <= k <= e_id)
-        out.append(Cut(a, b, kind, str(c.get("reason") or KIND_TR[kind])[:200], text[:400], conf,
-                       enabled=conf >= thresh, source="tighten",
-                       seg_ids=[k for k in sorted(by_id) if s_id <= k <= e_id]))
+        reason = str(c.get("reason") or KIND_TR[kind])[:200]
+        sw, ew = str(c.get("start_word") or ""), str(c.get("end_word") or "")
+        # Korunan segmentler (kanca, doruk, sonuç, kapanış, "must") ve — lojistik/tekrar dışındaki kesimlerde —
+        # cevaplayanın segmentleri kesimden çıkarılır; kesim bölünebilir
+        guard = protected | (answer_ids if kind not in ANSWERER_CUTTABLE else set())
+        for run in _runs([k for k in span if k not in guard], ids):
+            run = _spare_short_tail(run, ids, by_id)
+            if not run:
+                continue
+            # Kısmi kelime kesimi yalnızca kesimin kendi ilk/son segmentinde geçerli
+            a, b = _snap(by_id, remaining, run[0], run[-1], sw if run[0] == s_id else "",
+                         ew if run[-1] == e_id else "")
+            if b - a < MIN_CUT_SEC:
+                continue
+            text = " ".join(by_id[k]["text"] for k in run)
+            out.append(Cut(a, b, kind, reason, text[:400], conf, enabled=conf >= thresh, source="tighten",
+                           seg_ids=run))
     if out:
         out = verify_coherence(remaining, out, reel, context, level)
-    return out, str(data.get("summary", "") if isinstance(data, dict) else "")[:300]
+    return out, str(data.get("summary", ""))[:300], beats
+
+
+def parse_beats(raw, ids: list[int]) -> list[dict]:
+    """Claude'un yapı haritası → [{start_id, end_id, role, keep, note}] (geçersizler atılır)."""
+    out = []
+    valid = set(ids)
+    for b in raw if isinstance(raw, list) else []:
+        if not isinstance(b, dict):
+            continue
+        s, e, role = b.get("start_id"), b.get("end_id"), b.get("role")
+        if s not in valid or e not in valid or s > e or role not in ROLE_TR:
+            continue
+        out.append({"start_id": s, "end_id": e, "role": role,
+                    "keep": "must" if b.get("keep") == "must" or role in PROTECTED_ROLES else "optional",
+                    "note": str(b.get("note") or "")[:120]})
+    return out
+
+
+def protected_ids(beats: list[dict], ids: list[int]) -> set[int]:
+    """Kesilmeyecek segmentler: korunan roller ve "must" işaretliler. Claude yapı vermese de reel'in kalan
+    ilk segmenti (kanca) ve son segmenti (kapanış/tepki) korunur."""
+    out = {ids[0], ids[-1]} if ids else set()
+    for b in beats:
+        if b["keep"] == "must":
+            out |= {k for k in ids if b["start_id"] <= k <= b["end_id"]}
+    return out
+
+
+SHORT_TAIL_SEC = 1.2       # kesimin son segmenti bundan kısa ve
+SHORT_TAIL_WORDS = 2       # en çok bu kadar kelimeyse,
+SHORT_TAIL_GAP = 1.5       # ve ardından bu kadar içinde konuşma devam ediyorsa kesilmez
+
+
+def _spare_short_tail(run: list[int], ids: list[int], by_id: dict) -> list[int]:
+    """Kesimin ucundaki kısa söz kesilmez: içerik kesimi 1-2 kelimelik kısa bir sözle bitiyor ve hemen ardından
+    konuşma devam ediyorsa o söz büyük ihtimalle bir sonraki ana aittir — örn. ipucu olarak söylenen isim.
+    (Whisper "LaMelo Ball"u Türkçe modda "Tamam." diye yazmıştı; "düşünme" kesiminin son segmenti olunca ipucu
+    kırpıldı.) Tek segmentlik kesimlere dokunulmaz."""
+    if len(run) < 2:
+        return run
+    pos = {k: n for n, k in enumerate(ids)}
+    last = by_id[run[-1]]
+    nxt_pos = pos[run[-1]] + 1
+    if nxt_pos >= len(ids):
+        return run
+    nxt = by_id[ids[nxt_pos]]
+    short = (last["end"] - last["start"] <= SHORT_TAIL_SEC
+             and len((last.get("text") or "").split()) <= SHORT_TAIL_WORDS)
+    if short and nxt["start"] - last["end"] <= SHORT_TAIL_GAP:
+        return run[:-1]
+    return run
+
+
+def _runs(selected: list[int], ids: list[int]) -> list[list[int]]:
+    """Seçili segmentleri, ids sırasında ardışık olan gruplara ayırır."""
+    pos = {k: n for n, k in enumerate(ids)}
+    runs: list[list[int]] = []
+    for k in selected:
+        if runs and pos[k] == pos[runs[-1][-1]] + 1:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    return runs
+
+
+ROLE_TR = {"hook": "kanca", "setup": "kurulum", "development": "gelişme", "climax": "doruk", "payoff": "sonuç",
+           "cta": "kapanış", "filler": "dolgu"}
 
 
 # Genel temizliğin (tüm ham videoya, yalnızca metinle bakan Claude ve sabit 0.35 sn sessizlik kesimi)
 # bu türdeki kesimleri, kısaltılmış bir reel'de doğrudan uygulanmaz:
-# - chatter: reel bağlamını ve kareleri gören kısaltma adımı karar verir.
+# - chatter / repeat: reel bağlamını ve kareleri gören kısaltma adımı karar verir (oyunda doğal tekrarlar,
+#   oyun içi konuşma "muhabbet" sanılabiliyordu).
 # - silence: tight_silences seçilen seviyeye göre (Hafif 0.5 sn / Orta 0.35 sn / Agresif 0.25 sn) keser;
 #   genel sessizlik kesiminin Hafif modun nefes payını ezmesi önlenir.
-DEFER_KINDS = {"chatter", "silence"}
+DEFER_KINDS = {"chatter", "repeat", "silence"}
+DEFER_LABEL = {"chatter": "muhabbet", "repeat": "tekrar"}
+DEFER_AS = {"chatter": "offtopic", "repeat": "redundant"}   # Claude yoksa genel temizliğin kararı bu türle uygulanır
 
 
 def reel_base_cuts(reel: dict, base_cuts: list[Cut], tightened: bool | None = None) -> list[Cut]:
@@ -345,32 +491,36 @@ def tighten_reel(transcript: dict, reel: dict, base_cuts: list[Cut], level: str 
     segs = transcript["segments"]
     start, end = reel["start"], reel["end"]
     base = reel_base_cuts(reel, base_cuts, tightened=True)
-    # Yalnızca 'chatter' kesimleri Claude'a aday olarak gösterilir; 'silence' zaten tight_silences ile yeniden üretilir
-    flagged = [c for c in base_cuts if c.kind == "chatter" and c.enabled and c.end > start and c.start < end] \
+    # 'chatter' ve 'repeat' kesimleri Claude'a not olarak gösterilir; 'silence' zaten tight_silences ile yeniden üretilir
+    flagged = [c for c in base_cuts if c.kind in DEFER_LABEL and c.enabled and c.end > start and c.start < end] \
         if reel.get("clean", True) else []
     base_keeps = keep_ranges(base, 0.0, within=(start, end))
     before = sum(b - a for a, b in base_keeps)
 
     cuts = tight_silences(segs, start, end, level, quiet)
     note = ""
+    beats: list[dict] = []
     if use_claude and settings.has_claude:
         try:
-            cc, note = claude_cuts(segs, reel, level, target_sec, base_keeps, frames, context, flagged)
+            cc, note, beats = claude_cuts(segs, reel, level, target_sec, base_keeps, frames, context, flagged)
             cuts += cc
         except ClaudeError as e:
             note = f"Claude hatası, yalnızca sessizlikler sıkılaştırıldı: {e}"
     else:
         note = "Claude bağlı değil — yalnızca sessizlikler sıkılaştırıldı"
-        cuts += [Cut(c.start, c.end, "offtopic", f"Genel temizlik: {c.reason}"[:200], c.text, c.confidence,
-                     c.enabled, "tighten") for c in flagged]   # Claude yoksa genel temizliğin kararı geçerli
+        cuts += [Cut(c.start, c.end, DEFER_AS.get(c.kind, "offtopic"), f"Genel temizlik: {c.reason}"[:200], c.text,
+                     c.confidence, c.enabled, "tighten") for c in flagged]   # Claude yoksa genel temizliğin kararı
 
     cuts.sort(key=lambda c: c.start)
     for n, c in enumerate(cuts, 1):
         c.id = f"t{n:03d}"
-    after = sum(b - a for a, b in smooth_keeps(keep_ranges(base + cuts, 0.0, within=(start, end))))
+    protect = reveal_spans(segs, reel)
+    after = sum(b - a for a, b in with_protected(smooth_keeps(keep_ranges(base + cuts, 0.0, within=(start, end))),
+                                                  protect, start, end))
     return {"tighten": [c.to_dict() for c in cuts], "tight_level": level,
-            "tight_target": target_sec or None, "tight_note": note,
-            "tight_before": round(before, 1), "tight_after": round(after, 1)}
+            "tight_target": target_sec or None, "tight_note": note, "tight_beats": beats,
+            "tight_protect": protect, "tight_before": round(before, 1), "tight_after": round(after, 1)}
+
 
 
 def smooth_keeps(keeps: list[tuple[float, float]], min_keep: float = MIN_KEEP_SEC,
@@ -388,7 +538,63 @@ def smooth_keeps(keeps: list[tuple[float, float]], min_keep: float = MIN_KEEP_SE
 
 
 def reel_keeps(reel: dict, base_cuts: list[Cut]) -> list[tuple[float, float]]:
-    """Reel'in render'da kalacak aralıkları: genel temizlik ('içini temizle' açıksa) + sıkılaştırma."""
+    """Reel'in render'da kalacak aralıkları: genel temizlik ('içini temizle' açıksa) + sıkılaştırma.
+    reel["tight_protect"] aralıkları (oyunda sonuç anı) hiçbir kesimle kırpılmaz."""
     cuts = reel_base_cuts(reel, base_cuts)
     cuts += [Cut.from_dict(c) for c in reel.get("tighten") or []]
-    return smooth_keeps(keep_ranges(cuts, 0.0, within=(reel["start"], reel["end"])))
+    keeps = smooth_keeps(keep_ranges(cuts, 0.0, within=(reel["start"], reel["end"])))
+    return with_protected(keeps, reel.get("tight_protect") or [], reel["start"], reel["end"])
+
+
+def with_protected(keeps: list[tuple[float, float]], protect, start: float, end: float) -> list[tuple[float, float]]:
+    """Kalan aralıklara korunan aralıkları ekler (birleşim; reel sınırında kırpılır)."""
+    spans = sorted([(max(start, a), min(end, b)) for a, b in protect if b > start and a < end] + list(keeps))
+    out: list[list[float]] = []
+    for a, b in spans:
+        if b <= a:
+            continue
+        if out and a <= out[-1][1] + 0.01:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(round(a, 3), round(b, 3)) for a, b in out]
+
+
+# Oyunda tahmin eden kişi ibreyi bırakırken söylediği kilitleme sözleri (ASCII-katlanmış)
+LOCK_WORDS = {"yeterli", "tamam", "kalsin", "birakiyorum", "biraktim", "birak", "sabitle", "okey", "tamamdir"}
+LOCK_BIGRAMS = {("bu", "kadar"), ("burada", "kalsin"), ("burasi", "olsun")}
+# Kilitleme sözü ancak öncesinde ibre yönlendirmesi varsa sayılır ("tamam" çok yaygın: kategori onayı, lojistik)
+# Yalnızca gerçek yön sözleri: "biraz", "daha", "dur" tek başına yön bildirmez ("2004'ten daha sürpriz",
+# "dur abi dur" turun başında da söylenir)
+DIAL_WORDS = {"sola", "saga", "yukari", "asagi", "oralar", "orasi", "ucuna", "ortaya", "derece", "kaydir"}
+DIAL_LOOKBACK_SEC = 8.0
+REVEAL_MIN_GAP = 1.2       # kilitleme sözünden sonra en az bu kadar sessizlik varsa sonuç ekranı gösteriliyordur
+REVEAL_HOLD = 2.5          # uzun sessizlikte sözden sonra korunacak süre
+REACTION_HOLD = 1.5        # sonuç sonrası ilk tepkinin korunacak başı
+
+
+def reveal_spans(segs: list[dict], reel: dict) -> list[tuple[float, float]]:
+    """Oyun reel'lerinde sonuç anı: kilitleme sözünden ("yeterli", "tamam", "bu kadar") sonra gelen sessizlik
+    (ekranda sonuç gösteriliyor) ve ardından gelen ilk tepkinin başı. Sessizlik kesimi bu anı 0.35 sn'ye
+    indiriyor, içerik kesimi de tepkiyi ("güzel, böyle miydi ya") lojistik sanıp atıyordu."""
+    if reel.get("format") != "game":
+        return []
+    from .textnorm import fold
+    words = sorted((w for s in segs if s["end"] > reel["start"] and s["start"] < reel["end"]
+                    for w in (s.get("words") or [])), key=lambda w: w["start"])
+    keys = [fold(w["word"]) for w in words]
+    out = []
+    for i in range(len(words) - 1):
+        lock = keys[i] in LOCK_WORDS or (i > 0 and (keys[i - 1], keys[i]) in LOCK_BIGRAMS)
+        gap = words[i + 1]["start"] - words[i]["end"]
+        if not lock or gap < REVEAL_MIN_GAP:
+            continue
+        t0 = words[i]["start"] - DIAL_LOOKBACK_SEC
+        if not any(keys[j] in DIAL_WORDS for j in range(i - 1, -1, -1) if words[j]["start"] >= t0):
+            continue                                # öncesinde ibre yönlendirmesi yok: sonuç anı değil
+        a, nxt = words[i]["end"], words[i + 1]["start"]
+        if gap <= REVEAL_HOLD + 1.5:
+            out.append((a, nxt + REACTION_HOLD))
+        else:                                       # uzun bekleme: sonucun ilk saniyeleri + tepkinin başı
+            out += [(a, a + REVEAL_HOLD), (nxt - 0.1, nxt + REACTION_HOLD)]
+    return [(round(a, 3), round(min(b, reel["end"]), 3)) for a, b in out]

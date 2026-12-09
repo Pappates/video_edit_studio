@@ -57,7 +57,11 @@ def foreign_names(visuals: list[dict]) -> set[str]:
 
 def upper_word(word: str, foreign: set[str] | None = None) -> str:
     """Büyük harf: Türkçe kural (i→İ); yabancı isimlerde kök normal kuralla, eki Türkçe kuralla
-    ('Messi'nin' → 'MESSI'NİN', 'Lionel' → 'LIONEL' — 'LİONEL' değil)."""
+    ('Messi'nin' → 'MESSI'NİN', 'Lionel' → 'LIONEL' — 'LİONEL' değil).
+    Birden çok kelimelik kutu (isim düzeltmesi "Shaquille O 'Neal" → "Shaquille O'Neal" tek kutuya birleşir)
+    kelime kelime büyütülür."""
+    if " " in word.strip():
+        return " ".join(upper_word(p, foreign) for p in word.split(" "))
     if foreign and _name_key(word) in foreign:
         parts = _APOS.split(word, 1)
         root = parts[0].upper()

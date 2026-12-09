@@ -28,7 +28,32 @@ from .config import settings
 from .exporters import remap_forward
 from .textnorm import fold
 
-USER_AGENT = "VideoEditStudio/1.0 (local desktop app; python-urllib)"
+USER_AGENT = "VideoEditStudio/1.1 (local desktop app; python-urllib)"
+WIKIMEDIA_MIN_INTERVAL = 1.0      # Wikimedia'ya iki istek arası en az bu kadar sn (toplu istekte sınırlanmamak için)
+_last_wikimedia = 0.0
+
+
+def user_agent() -> str:
+    """Wikimedia User-Agent kuralına uygun kimlik: iletişim bilgisi .env → WIKI_CONTACT."""
+    contact = settings.wiki_contact.strip()
+    return f"VideoEditStudio/1.1 (contact: {contact}) python-urllib" if contact else USER_AGENT
+
+
+def _is_wikimedia(url: str) -> bool:
+    host = urllib.parse.urlparse(url).hostname or ""
+    return host.endswith("wikipedia.org") or host.endswith("wikimedia.org") or host.endswith("wikidata.org")
+
+
+def _pace(url: str) -> None:
+    """Wikimedia isteklerini sıraya koyar: bir öncekinden en az WIKIMEDIA_MIN_INTERVAL sn sonra."""
+    global _last_wikimedia
+    if not _is_wikimedia(url):
+        return
+    import time
+    wait = _last_wikimedia + WIKIMEDIA_MIN_INTERVAL - time.monotonic()
+    if wait > 0:
+        _sleep(wait)
+    _last_wikimedia = time.monotonic()
 KINDS = ("person", "team", "place", "brand", "work", "object", "concept")
 ENTITY_KINDS = {"person", "team", "place", "brand", "work"}   # önce Wikipedia
 POSITIONS = ("top", "center", "full")
@@ -40,6 +65,11 @@ hangi görselin ekrana geleceğine karar veriyorsun.
 Kurallar:
 - Belirli bir isim geçtiğinde (kişi, futbolcu, takım, şehir, ülke, marka, film, oyun, ürün) o anda onun görseli gelsin.
 - Liste/sıralama anlatılıyorsa ("ilk 10", "3 numara", "birinci sırada") listedeki HER öğeye görsel ver ve "rank" yaz.
+- Karşılaştırma/seçim ("X mi Y mi", "o mu bu mu", "hangisini seçerdin"): iki tarafın da görselini, adı
+  geçtiği anda ver; seçilen/kazanan tekrar anılırsa yeniden gösterme. rank verme.
+- Konuşma Türkçe; transkript yabancı isimleri kulağa göre yanlış yazmış olabilir ("Desmond Bain" = Desmond
+  Bane, "Scotty Peep" = Scottie Pippen). "label" ve "wiki" DOĞRU yazımla, "anchor" transkriptteki yazımla.
+  Sporcular için wiki_lang "en" ve İngilizce Wikipedia başlığı kullan (görsel orada daha olası).
 - Somut bir nesne ya da sahne anlatılıyorsa (stadyum, kupa, kahve) stok fotoğraf için "stock" sorgusu ver.
 - Soyut, genel konuşma, selamlaşma, "takip edin" gibi yerlere görsel koyma.
 - Görseller üst üste binmesin; aynı şeyi tekrar tekrar gösterme (ilk geçtiği yer yeterli).
@@ -153,9 +183,36 @@ def new_visual(start: float, end: float, label: str = "", kind: str = "concept",
 # ---------------------------------------------------------------------------
 # 2) Görsel kaynakları
 # ---------------------------------------------------------------------------
+RETRY_STATUS = {429, 502, 503, 504}
+RETRIES = 4
+
+
+def _open(req: urllib.request.Request, timeout: int):
+    """urlopen + sınırlama/geçici hatada bekleyip yeniden deneme. Wikimedia arka arkaya çok istek gelince
+    429 döner (bir liste reel'inde 10-15 oyuncu aranır); eskiden bu görseller sessizce boş kalıyordu."""
+    for attempt in range(RETRIES + 1):
+        try:
+            _pace(req.full_url)
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_STATUS or attempt == RETRIES:
+                raise
+            try:
+                wait = float(e.headers.get("Retry-After") or 0)
+            except (TypeError, ValueError):
+                wait = 0.0
+            _sleep(min(20.0, max(wait, 1.5 * 2 ** attempt)))
+    raise RuntimeError("erişilemez")  # pragma: no cover
+
+
+def _sleep(sec: float) -> None:   # testlerde beklememek için ayrı
+    import time
+    time.sleep(sec)
+
+
 def _get_json(url: str, headers: dict | None = None, timeout: int = 20) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent(), **(headers or {})})
+    with _open(req, timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -176,8 +233,10 @@ def _wiki_match_score(query: str, title: str) -> float:
     return round(max(seq, tok_ov * 0.9), 3)
 
 
-def search_wikipedia(query: str, lang: str = "tr", limit: int = 3, width: int = 1080) -> list[dict]:
-    """Arama sonucu sayfaların serbest lisanslı ana görselleri (başlık eşleşmesi doğrulanmış, en alakalı önce)."""
+def search_wikipedia(query: str, lang: str = "tr", limit: int = 3, width: int = 1280) -> list[dict]:
+    """Arama sonucu sayfaların serbest lisanslı ana görselleri (başlık eşleşmesi doğrulanmış, en alakalı önce).
+    width standart bir küçük resim boyutu olmalı (https://w.wiki/GHai: 960, 1280, 1920…): Wikimedia standart
+    dışı boyutları (eskiden 1080) sınırlıyor ve arka arkaya isteklerde 429 dönüyordu."""
     if not query.strip():
         return []
     params = {"action": "query", "format": "json", "formatversion": "2", "generator": "search",
@@ -291,9 +350,23 @@ def find_candidates(v: dict, source: str = "auto", prefer_wiki: bool = False) ->
 _EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 
 
+def _cache_dir() -> Path:
+    return settings.data_dir / "image_cache"
+
+
 def download(url: str, dst_stem: Path, timeout: int = 30, max_bytes: int = 25 * 1024 * 1024) -> Path:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    """Görseli indirir. Aynı adres daha önce indirildiyse (başka reel/iş) önbellekten kopyalanır:
+    liste reel'lerinde aynı oyuncu birden çok yerde geçer ve Wikimedia'ya tekrar tekrar gitmek sınırlanır."""
+    import hashlib
+    key = hashlib.sha1(url.encode("utf-8")).hexdigest()[:20]
+    cached = next(iter(sorted(_cache_dir().glob(key + ".*"))), None) if _cache_dir().exists() else None
+    if cached is not None:
+        dst = dst_stem.with_suffix(cached.suffix)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(cached.read_bytes())
+        return dst
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent()})
+    with _open(req, timeout) as r:
         ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype not in _EXT:
             raise ValueError(f"Görsel değil: {ctype or 'bilinmeyen tür'}")
@@ -303,6 +376,11 @@ def download(url: str, dst_stem: Path, timeout: int = 30, max_bytes: int = 25 * 
     dst = dst_stem.with_suffix(_EXT[ctype])
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(data)
+    try:
+        _cache_dir().mkdir(parents=True, exist_ok=True)
+        (_cache_dir() / (key + _EXT[ctype])).write_bytes(data)
+    except OSError:
+        pass   # önbellek yazılamazsa indirme yine geçerli
     return dst
 
 

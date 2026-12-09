@@ -77,6 +77,8 @@ def test_claude_reel_starting_on_marker_is_trimmed(monkeypatch):
     def fake(content, system="", **kw):
         if "BİTMESİ" in system:          # bitiş kontrolü: değişiklik yok
             return {"end_id": None}
+        if "BAŞLAMASI" in system:        # başlangıç kontrolü: değişiklik yok
+            return {"start_id": None}
         seen["prompt"] = content[0]["text"]
         seen["system"] = system
         # Claude işaret segmentini (#0, #7) reel'e dahil etmiş olsun

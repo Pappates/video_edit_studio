@@ -218,3 +218,88 @@ def test_remap_forward():
     assert exporters.remap_forward(1.0, keeps) == 1.0
     assert exporters.remap_forward(5.0, keeps) == 2.0     # kesilen yer → sonraki aralığın başı
     assert exporters.remap_forward(20.0, keeps) is None
+
+
+def test_wikimedia_rate_limit_is_retried(monkeypatch):
+    """429 (çok istek) gelince bekleyip yeniden dener; eskiden liste reel'lerinde görseller boş kalıyordu."""
+    import io
+    import urllib.error
+    import urllib.request
+    calls = []
+
+    class Resp(io.BytesIO):
+        headers = {"Content-Type": "application/json"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "1"}, None)
+        return Resp(b'{"ok": true}')
+
+    slept = []
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(visuals, "_sleep", slept.append)
+    assert visuals._get_json("https://example.org/x") == {"ok": True}
+    assert len(calls) == 3 and len(slept) == 2
+
+
+def test_non_retryable_http_error_raises(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def fake_urlopen(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(visuals, "_sleep", lambda s: None)
+    try:
+        visuals._get_json("https://example.org/x")
+    except urllib.error.HTTPError as e:
+        assert e.code == 404
+    else:
+        raise AssertionError("404 yeniden denenmemeli, hata vermeli")
+
+
+def test_user_agent_includes_contact_when_set(monkeypatch):
+    monkeypatch.setattr(settings, "wiki_contact", "")
+    assert "contact" not in visuals.user_agent()
+    monkeypatch.setattr(settings, "wiki_contact", "https://example.org/iletisim")
+    assert visuals.user_agent() == "VideoEditStudio/1.1 (contact: https://example.org/iletisim) python-urllib"
+
+
+def test_wikimedia_requests_are_paced(monkeypatch):
+    slept = []
+    monkeypatch.setattr(visuals, "_sleep", slept.append)
+    monkeypatch.setattr(visuals, "_last_wikimedia", 0.0)
+    visuals._pace("https://upload.wikimedia.org/a.jpg")
+    visuals._pace("https://en.wikipedia.org/w/api.php")
+    visuals._pace("https://api.pexels.com/v1/search")          # Wikimedia değil: beklemez
+    assert len(slept) == 1 and 0 < slept[0] <= visuals.WIKIMEDIA_MIN_INTERVAL
+
+
+def test_download_uses_cache_for_same_url(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
+    monkeypatch.setattr(visuals, "_sleep", lambda s: None)
+    calls = []
+
+    class Resp(io.BytesIO):
+        headers = {"Content-Type": "image/jpeg"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        return Resp(b"\xff\xd8jpegdata")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    url = "https://upload.wikimedia.org/x/Player.jpg"
+    a = visuals.download(url, tmp_path / "job1" / "v1_0")
+    b = visuals.download(url, tmp_path / "job2" / "v9_0")
+    assert len(calls) == 1 and a.read_bytes() == b.read_bytes() == b"\xff\xd8jpegdata"
+    assert a.suffix == b.suffix == ".jpg" and b.parent.name == "job2"
