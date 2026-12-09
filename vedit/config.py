@@ -65,6 +65,11 @@ class Settings:
     speaker_embed_path: str = field(default_factory=lambda: _env("SPEAKER_EMBED_PATH", ""))  # yerel .onnx (isteğe bağlı)
     # Kişi sayısı 'otomatik' iken iki kümenin aynı kişi sayılacağı en düşük kosinüs benzerliği
     speaker_similarity: float = field(default_factory=lambda: float(_env("SPEAKER_SIMILARITY", "0.45")))
+    # Kişi sayısı 'otomatik' iken iki grubun ORTALAMA ses imzaları bu kosinüs benzerliğini aşarsa aynı kişi
+    # sayılır (aynı kişi ~0.95+, farklı kişiler ~0.6-0.8). vedit.diarize bunu kullanır.
+    speaker_merge_similarity: float = field(default_factory=lambda: float(_env("SPEAKER_MERGE_SIMILARITY", "0.85")))
+    # Otomatik modda en fazla kaç konuşmacı aranır
+    max_speakers: int = field(default_factory=lambda: int(_env("MAX_SPEAKERS", "6")))
 
     # --- Render ---
     video_crf: int = field(default_factory=lambda: int(_env("VIDEO_CRF", "18")))

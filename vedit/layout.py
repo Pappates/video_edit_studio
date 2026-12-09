@@ -92,9 +92,10 @@ def _talk_plan(fw: int, fh: int, cams: list[Rect]) -> dict:
     for i, c in enumerate(cams):
         h_i = H - th * (n - 1) if i == n - 1 else th
         tiles.append({"src": inner_aspect(c, W / h_i, fw, fh), "dst": (0, i * th, W, h_i), "border": 0})
-    if n == 2:
-        # Altyazı iki yüzün birleştiği çizgide (yüzleri kapatmaz); görsel kartı üstteki yüzün alanında
-        game_area, caption_margin = (0, 0, W, th), H - th - int(H * 0.035)
+    if n >= 2:
+        # Altyazı yüzlerin birleştiği çizgide (yüzleri kapatmaz): 2 kişide tek çizgi, 3 kişide 2. ile 3. kişinin
+        # arasındaki çizgi (alttan %20'de kalsaydı 3. kişinin yüzüne binerdi). Görsel kartı üstteki yüzün alanında.
+        game_area, caption_margin = (0, 0, W, th), H - th * (n - 1) - int(H * 0.035)
     else:
         game_area, caption_margin = (0, 0, W, min(H, th)), int(H * 0.2)
     return {"mode": "talk", "tiles": tiles, "game_area": game_area, "caption_margin": caption_margin}

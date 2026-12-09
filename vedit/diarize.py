@@ -116,37 +116,39 @@ class OnnxEmbedder:
 # ---------------------------------------------------------------------------
 # Kümeleme
 # ---------------------------------------------------------------------------
-def cluster(embs: np.ndarray, n_speakers: int | None = None, min_sim: float | None = None,
-            max_items: int = 700) -> np.ndarray:
-    """Ortalama bağlantılı hiyerarşik kümeleme (kosinüs). Etiketler ilk görülme sırasına göre 0..k-1."""
-    min_sim = settings.speaker_similarity if min_sim is None else min_sim
-    X = np.asarray(embs, dtype=np.float64)
-    X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9
+# Otomatik kişi sayısı nasıl bulunur:
+#   Kısa parçaların (1-3 sn) WeSpeaker imzaları gürültülüdür: aynı kişinin iki parçası arasındaki
+#   kosinüs benzerliği çoğu zaman 0.3-0.5'tir. Parça-parça benzerlik eşiğiyle durdurulan kümeleme bu
+#   yüzden neredeyse her cümleyi ayrı kişi yapar (72 dk'lık 3 kişilik kayıtta 206 "konuşmacı").
+#   Bunun yerine: hiyerarşik kümeleme 1..max_speakers küme için çalıştırılır, en iyi ayrışmayı veren
+#   küme sayısı silüet skoruyla seçilir; ardından ORTALAMA imzaları (merkezleri) aynı kişi kadar
+#   benzer olan kümeler birleştirilir. Merkezler onlarca parçanın ortalaması olduğu için kararlıdır:
+#   aynı kişinin iki yarısı ~0.98, farklı kişiler ~0.6-0.8 benzerlik verir.
+def _unit(X: np.ndarray) -> np.ndarray:
+    X = np.asarray(X, dtype=np.float64)
+    return X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-9)
+
+
+def _centered(X: np.ndarray) -> np.ndarray:
+    X = _unit(X)
     if len(X) >= 10:  # ortak kanal/oda etkisini azaltmak için merkezle
-        X = X - X.mean(axis=0)
-        X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9
+        X = _unit(X - X.mean(axis=0))
+    return X
+
+
+def _ahc(X: np.ndarray, ks: set[int]) -> dict[int, np.ndarray]:
+    """Ortalama bağlantılı hiyerarşik kümeleme; istenen her küme sayısı için etiketleri döner."""
     n = len(X)
-    if n <= 1:
-        return np.zeros(n, dtype=int)
-
-    if n > max_items:  # büyük girdide alt küme üzerinde kümele, kalanları en yakın merkeze ata
-        sub = np.linspace(0, n - 1, max_items).round().astype(int)
-        sub_labels = cluster(embs[sub], n_speakers, min_sim, max_items)
-        cents = np.stack([X[sub][sub_labels == k].mean(0) for k in range(sub_labels.max() + 1)])
-        return _relabel(np.argmax(X @ cents.T, axis=1))
-
     D = 1.0 - X @ X.T
     np.fill_diagonal(D, np.inf)
     sizes = np.ones(n)
     labels = np.arange(n)
+    out = {n: labels.copy()} if n in ks else {}
     active = n
-    target = max(1, n_speakers or 1)
-    while active > target:
-        flat = int(np.argmin(D))
-        i, j = divmod(flat, n)
+    lo = min(ks)
+    while active > lo:
+        i, j = divmod(int(np.argmin(D)), n)
         if not np.isfinite(D[i, j]):
-            break
-        if n_speakers is None and 1.0 - D[i, j] < min_sim:
             break
         new = (sizes[i] * D[i] + sizes[j] * D[j]) / (sizes[i] + sizes[j])
         D[i, :] = new
@@ -157,7 +159,81 @@ def cluster(embs: np.ndarray, n_speakers: int | None = None, min_sim: float | No
         sizes[i] += sizes[j]
         labels[labels == j] = i
         active -= 1
+        if active in ks:
+            out[active] = labels.copy()
+    return out
+
+
+def silhouette(X: np.ndarray, labels: np.ndarray) -> float:
+    """Kosinüs uzaklığıyla ortalama silüet skoru (tek elemanlı kümelerin skoru 0)."""
+    ks, inv = np.unique(labels, return_inverse=True)
+    if len(ks) < 2 or len(ks) >= len(X):
+        return -1.0
+    D = 1.0 - X @ X.T
+    onehot = np.eye(len(ks))[inv]
+    cnt = onehot.sum(0)
+    sums = D @ onehot                                      # [n, k] kümelere toplam uzaklık
+    own_cnt = cnt[inv]
+    a = sums[np.arange(len(X)), inv] / np.maximum(own_cnt - 1, 1)
+    other = sums / cnt
+    other[np.arange(len(X)), inv] = np.inf
+    b = other.min(1)
+    s = np.where(own_cnt > 1, (b - a) / np.maximum(np.maximum(a, b), 1e-9), 0.0)
+    return float(s.mean())
+
+
+def merge_similar(embs: np.ndarray, labels: np.ndarray, min_sim: float) -> np.ndarray:
+    """Ortalama imzaları birbirine min_sim'den daha benzer kümeleri (aynı kişi) birleştirir."""
+    X = _unit(embs)
+    labels = labels.copy()
+    while True:
+        ks = np.unique(labels)
+        if len(ks) <= 1:
+            break
+        C = _unit(np.stack([X[labels == k].mean(0) for k in ks]))
+        S = C @ C.T
+        np.fill_diagonal(S, -np.inf)
+        i, j = divmod(int(np.argmax(S)), len(ks))
+        if S[i, j] < min_sim:
+            break
+        labels[labels == ks[j]] = ks[i]
     return _relabel(labels)
+
+
+def cluster(embs: np.ndarray, n_speakers: int | None = None, min_sim: float | None = None,
+            max_items: int = 700, max_speakers: int | None = None) -> np.ndarray:
+    """Konuşmacı kümeleri; etiketler ilk görülme sırasına göre 0..k-1.
+
+    n_speakers verilirse tam o kadar küme. Verilmezse küme sayısı 1..max_speakers arasında silüet
+    skoruyla seçilir, sonra merkez benzerliği min_sim'i aşan kümeler birleştirilir."""
+    min_sim = settings.speaker_merge_similarity if min_sim is None else min_sim
+    max_speakers = max_speakers or settings.max_speakers
+    embs = np.asarray(embs, dtype=np.float64)
+    n = len(embs)
+    if n <= 1:
+        return np.zeros(n, dtype=int)
+    X = _centered(embs)
+
+    if n > max_items:  # büyük girdide alt küme üzerinde kümele, kalanları en yakın merkeze ata
+        sub = np.linspace(0, n - 1, max_items).round().astype(int)
+        sub_labels = cluster(embs[sub], n_speakers, min_sim, max_items, max_speakers)
+        return assign_nearest(embs, embs[sub], sub_labels)
+
+    if n_speakers:
+        k = min(n_speakers, n)
+        return _relabel(_ahc(X, {k})[k])
+
+    cand = set(range(2, min(max_speakers, n - 1) + 1)) or {n}
+    snaps = _ahc(X, cand)
+    best = max(snaps, key=lambda k: (silhouette(X, snaps[k]), -k))
+    return merge_similar(embs, _relabel(snaps[best]), min_sim)
+
+
+def assign_nearest(embs: np.ndarray, ref: np.ndarray, ref_labels: np.ndarray) -> np.ndarray:
+    """Her imzayı, referans kümelerin ortalama imzasına en yakın kümeye atar."""
+    Xr = _unit(ref)
+    cents = _unit(np.stack([Xr[ref_labels == k].mean(0) for k in range(ref_labels.max() + 1)]))
+    return np.argmax(_unit(embs) @ cents.T, axis=1)
 
 
 def _relabel(labels: np.ndarray) -> np.ndarray:
@@ -193,8 +269,13 @@ def speech_chunks(transcript: dict, target: float = 2.5, max_len: float = 4.0) -
 
 
 def diarize_light(audio: np.ndarray, transcript: dict, n_speakers: int | None = None,
-                  embedder=None, progress: ProgressFn | None = None, min_chunk: float = 0.7) -> list[list[str]]:
-    """Her kelime için konuşmacı etiketi döner: labels[segment][word]."""
+                  embedder=None, progress: ProgressFn | None = None, min_chunk: float = 0.7,
+                  reliable: float = 1.0) -> list[list[str]]:
+    """Her kelime için konuşmacı etiketi döner: labels[segment][word].
+
+    min_chunk'tan kısa parçaların imzası alınmaz (zamanca en yakın parçanın kişisi verilir).
+    Küme yapısı yalnızca 'reliable' sn'den uzun parçalardan kurulur; aradaki kısa parçalar
+    en yakın kişi merkezine atanır — tek kelimelik imzalar yeni 'kişi' doğurmasın."""
     embedder = embedder or OnnxEmbedder()
     chunks = speech_chunks(transcript)
     usable = [c for c in chunks if c.end - c.start >= min_chunk]
@@ -207,10 +288,22 @@ def diarize_light(audio: np.ndarray, transcript: dict, n_speakers: int | None = 
         embs.append(embedder(audio[a:b]))
         if progress and k % 10 == 0:
             progress(k / max(1, len(usable)), f"Ses imzaları {k}/{len(usable)}")
-    labels = cluster(np.stack(embs), n_speakers) if embs else np.zeros(0, dtype=int)
-
-    if n_speakers is None and len(labels):
-        labels = _absorb_tiny(np.stack(embs), labels, [c.end - c.start for c in usable])
+    durs = [c.end - c.start for c in usable]
+    if embs:
+        E = np.stack(embs)
+        core = np.array([d >= reliable for d in durs])
+        if core.sum() < max(4, (n_speakers or 1) * 2):
+            core[:] = True
+        core_labels = cluster(E[core], n_speakers)
+        labels = np.empty(len(E), dtype=int)
+        labels[core] = core_labels
+        if (~core).any():
+            labels[~core] = assign_nearest(E[~core], E[core], core_labels)
+        labels = _relabel(labels)
+        if n_speakers is None:
+            labels = _absorb_tiny(E, labels, durs)
+    else:
+        labels = np.zeros(0, dtype=int)
 
     chunk_label: dict[int, int] = {id(c): int(l) for c, l in zip(usable, labels)}
     # Kısa parçalara zamanca en yakın etiketli parçanın konuşmacısını ver
@@ -229,19 +322,21 @@ def diarize_light(audio: np.ndarray, transcript: dict, n_speakers: int | None = 
 
 
 def _absorb_tiny(embs: np.ndarray, labels: np.ndarray, durs: list[float],
-                 max_dur: float = 1.5) -> np.ndarray:
-    """Otomatik modda yalnızca tek parçadan oluşan ve 1.5 sn'den kısa 'kümeleri' (öksürük, gülme,
-    tek kelime) en yakın kümeye katar. Az konuşan gerçek kişiler (ör. iki kısa soru soran
-    röportajcı) birden fazla parça ürettiği için korunur."""
-    durs_arr = np.asarray(durs)
-    X = embs / (np.linalg.norm(embs, axis=1, keepdims=True) + 1e-9)
+                 max_dur: float = 1.5, min_share: float = 0.02) -> np.ndarray:
+    """Otomatik modda gerçek kişi olamayacak kadar küçük kümeleri en yakın kümeye katar:
+    tek parçalık ve 1.5 sn'den kısa olanlar (öksürük, gülme, tek kelime) ve toplam konuşmanın
+    %2'sinden azını tutanlar. Az konuşan gerçek kişiler (ör. iki kısa soru soran röportajcı)
+    birden fazla parça ve kayda değer pay ürettiği için korunur."""
+    durs_arr = np.asarray(durs, dtype=float)
+    total = float(durs_arr.sum()) or 1.0
+    X = _unit(embs)
     while True:
         ks = np.unique(labels)
         if len(ks) <= 1:
             return _relabel(labels)
         per = {k: durs_arr[labels == k].sum() for k in ks}
         cnt = {k: int((labels == k).sum()) for k in ks}
-        small = [k for k in ks if cnt[k] == 1 and per[k] < max_dur]
+        small = [k for k in ks if (cnt[k] == 1 and per[k] < max_dur) or per[k] / total < min_share]
         if not small:
             return _relabel(labels)
         k = min(small, key=lambda q: per[q])

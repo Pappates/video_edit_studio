@@ -66,11 +66,11 @@ def test_exporters(video, tmp_path):
     info = media.probe(video)
     files = exporters.write_all(tmp_path, "shoot_edit", keeps, info, video, tr)
 
-    edl = files["edl"].read_text()
+    edl = files["edl"].read_text(encoding="utf-8")
     assert edl.count("* FROM CLIP NAME") == len(keeps)
     doc = xml.dom.minidom.parse(str(files["xml"]))
     assert len(doc.getElementsByTagName("clipitem")) == 2 * len(keeps)
-    srt = files["srt"].read_text()
+    srt = files["srt"].read_text(encoding="utf-8")
     assert "baştan" not in srt.lower() and "şurayı" not in srt.lower()
     assert "Merhaba" in srt
     # Zaman eşlemesi: ikinci kalan aralığın başı = birinci aralığın uzunluğu

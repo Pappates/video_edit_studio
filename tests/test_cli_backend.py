@@ -16,7 +16,7 @@ import json, os, sys
 if "--help" in sys.argv:
     print("--tools --permission-mode --add-dir --allowedTools --system-prompt-file"); sys.exit(0)
 log = os.environ["FAKE_LOG"]
-prompt = sys.stdin.read()
+prompt = sys.stdin.buffer.read().decode("utf-8")
 sp = sys.argv[sys.argv.index("--system-prompt-file") + 1] if "--system-prompt-file" in sys.argv else None
 json.dump({"system": open(sp, encoding="utf-8").read() if sp else None, "argv": sys.argv[1:], "prompt": prompt, "has_key": "ANTHROPIC_API_KEY" in os.environ,
            "cwd": os.getcwd()}, open(log, "w"))

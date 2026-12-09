@@ -246,3 +246,40 @@ def test_short_speaker_is_kept_in_auto_mode():
     embs2 = np.stack([a, a, a, c, a]) + 0.05 * rng.standard_normal((5, 32))
     lab2 = diarize._absorb_tiny(embs2, diarize.cluster(embs2, None), [2, 2, 2, 0.6, 2])
     assert len(set(lab2)) == 1
+
+
+def _noisy_speakers(n_spk, per, noise, seed=7, dim=128):
+    """Gerçek kısa parça imzalarına benzer: aynı kişinin iki parçası arası benzerlik ~0.3-0.5."""
+    rng = np.random.default_rng(seed)
+    centers = rng.standard_normal((n_spk, dim))
+    who = np.tile(np.arange(n_spk), per)
+    return centers[who] + noise * rng.standard_normal((len(who), dim)), who
+
+
+def test_auto_mode_does_not_explode_on_noisy_short_chunks():
+    """Regresyon: 3 kişilik kayıtta parça-parça benzerlik düşük olduğu için her cümle yeni kişi
+    oluyordu (206 konuşmacı). Otomatik mod gerçekçi sayıda kişi bulmalı."""
+    X, who = _noisy_speakers(3, 120, noise=1.3)
+    U = X / np.linalg.norm(X, axis=1, keepdims=True)
+    same = (U @ U.T)[np.equal.outer(who, who) & ~np.eye(len(who), dtype=bool)]
+    assert np.median(same) < 0.45  # eski eşiğin altında: eski kod bu durumda dağılıyordu
+    labels = diarize.cluster(X, None)
+    assert len(set(labels)) == 3
+    # kümeler kişilerle örtüşmeli (çoğunluk eşleşmesi)
+    agree = sum(np.bincount(who[labels == k]).max() for k in set(labels)) / len(who)
+    assert agree > 0.9
+
+
+def test_auto_mode_single_speaker_and_cap():
+    X, _ = _noisy_speakers(1, 200, noise=1.3)
+    assert len(set(diarize.cluster(X, None))) == 1
+    X8, _ = _noisy_speakers(8, 30, noise=0.6)
+    assert len(set(diarize.cluster(X8, None, max_speakers=4))) <= 4
+
+
+def test_light_auto_short_chunks_join_existing_speakers(two_speakers):
+    """Kısa parçalar (< 1 sn) küme yapısına katılmaz, en yakın kişiye atanır."""
+    path, tr = two_speakers
+    res = diarize.diarize(path, {**tr, "segments": [dict(s) for s in tr["segments"]]},
+                          n_speakers=None, embedder=_fbank_embedder)
+    assert 1 <= len(res["speakers"]) <= 2

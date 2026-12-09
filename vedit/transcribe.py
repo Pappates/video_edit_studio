@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -27,9 +29,29 @@ INITIAL_PROMPT = (
 )
 
 _model_cache: dict[tuple, object] = {}
+_dll_dirs_added = False
+
+
+def _add_cuda_dll_dirs() -> None:
+    """Windows: pip ile kurulan nvidia-cublas-cu12 / nvidia-cudnn-cu12 DLL'lerini bulunabilir yapar.
+    ctranslate2 bu DLL'leri PATH'te arar; pip paketleri onları site-packages/nvidia/*/bin altına koyar."""
+    global _dll_dirs_added
+    if _dll_dirs_added or sys.platform != "win32":
+        return
+    _dll_dirs_added = True
+    try:
+        import nvidia  # namespace paketi (requirements-gpu.txt)
+    except ImportError:
+        return
+    for base in getattr(nvidia, "__path__", []):
+        for bin_dir in Path(base).glob("*/bin"):
+            if bin_dir.is_dir():
+                os.add_dll_directory(str(bin_dir))
+                os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
 
 
 def _load_model():
+    _add_cuda_dll_dirs()
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:  # pragma: no cover - ortam bağımlı
@@ -51,7 +73,24 @@ def _load_model():
 
     key = (settings.whisper_model, device, compute)
     if key not in _model_cache:
-        _model_cache[key] = WhisperModel(settings.whisper_model, device=device, compute_type=compute)
+        try:
+            _model_cache[key] = WhisperModel(settings.whisper_model, device=device, compute_type=compute)
+        except Exception as exc:
+            if device != "cuda" or settings.whisper_device == "cuda":
+                raise
+            # auto modunda GPU açılamadıysa (eksik cuBLAS/cuDNN vb.) CPU'ya düş
+            print(f"[whisper] GPU kullanılamadı, CPU'ya geçiliyor: {exc}", file=sys.stderr)
+            return _load_cpu_fallback(WhisperModel)
+    return _model_cache[key]
+
+
+def _load_cpu_fallback(WhisperModel):
+    compute = settings.whisper_compute_type if settings.whisper_compute_type != "auto" else "int8"
+    if compute == "float16":
+        compute = "int8"
+    key = (settings.whisper_model, "cpu", compute)
+    if key not in _model_cache:
+        _model_cache[key] = WhisperModel(settings.whisper_model, device="cpu", compute_type=compute)
     return _model_cache[key]
 
 

@@ -1,0 +1,4 @@
+# NVIDIA GPU ile Whisper (faster-whisper / ctranslate2) için CUDA 12 kütüphaneleri.
+# run.bat / run.sh nvidia-smi bulursa bunu otomatik kurar (~1 GB).
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9,<10

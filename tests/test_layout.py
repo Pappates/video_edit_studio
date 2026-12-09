@@ -193,3 +193,27 @@ def test_render_talk_shows_both_faces_stacked(side_by_side, tmp_path):
     top, bottom = _px(dst, 1.0, 540, 480), _px(dst, 1.0, 540, 1440)
     assert top[1] > 150 and top[2] < 80            # üstte yeşil (sol kamera)
     assert bottom[2] > 150 and bottom[1] < 120     # altta mavi (sağ kamera)
+
+
+def test_three_person_talk_caption_on_seam_not_on_a_face():
+    """3 kişi alt alta: altyazı 2. ile 3. kişinin birleştiği çizgide (eskiden alttan %20 → 3. yüzün üstü)."""
+    cams = [(0, 0, 640, 720), (640, 0, 640, 720), (1280, 0, 640, 720)]
+    p = layout.plan("talk", 1920, 1080, {"content": None, "cams": cams})
+    assert p["mode"] == "talk" and len(p["tiles"]) == 3
+    th = p["tiles"][0]["dst"][3]
+    caption_bottom = layout.H - p["caption_margin"]
+    assert abs(caption_bottom - 2 * th) < layout.H * 0.05          # çizginin hemen çevresinde
+    third_face_center = 2 * th + th / 2
+    assert caption_bottom < third_face_center - th * 0.25          # 3. kişinin yüzüne binmez
+    # 2 kişide davranış aynı kaldı
+    p2 = layout.plan("talk", 1920, 1080, {"content": None, "cams": cams[:2]})
+    th2 = p2["tiles"][0]["dst"][3]
+    assert p2["caption_margin"] == layout.H - th2 - int(layout.H * 0.035)
+
+
+def test_three_person_game_layout_faces_side_by_side():
+    cams = [(1400, 0, 520, 360), (1400, 360, 520, 360), (1400, 720, 520, 360)]
+    p = layout.plan("faces_top", 1920, 1080, {"content": (400, 50, 900, 900), "cams": cams})
+    faces = p["tiles"][1:]
+    assert len(faces) == 3
+    assert sum(t["dst"][2] for t in faces) == layout.W and len({t["dst"][1] for t in faces}) == 1
